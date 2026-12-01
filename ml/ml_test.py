@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from models import FACE_MIN_SCORE, SAME_PERSON, Clip, Faces, decode
+from models import FACE_MIN_SCORE, SAME_PERSON, Clip, Faces, decode, detect_play_icon
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
@@ -169,6 +169,25 @@ def cmd_classify(args):
     print(f"Images with faces: {with_faces}/{sum(counts.values())}")
 
 
+def cmd_fake_play(args):
+    """Test fake play-button icon detection on a folder."""
+    clip = Clip()
+    images = list_images(args.dir, args.limit)
+    hits = 0
+    print(f"Checking {len(images)} image(s) for fake play icon (sensitivity={args.sensitivity})...\n")
+    for p in images:
+        loaded = load(p)
+        if not loaded:
+            continue
+        pil, bgr = loaded
+        vec = clip.embed([pil])[0]
+        res = detect_play_icon(bgr, clip_obj=clip, clip_vec=vec, sensitivity=args.sensitivity)
+        if res["fake_play"]:
+            hits += 1
+            print(f"FAKE PLAY  score={res['score']:.2f} (geo={res['geo']:.2f}, clip={res['clip_play']:.2f})  {short(p)}")
+    print(f"\nFound {hits} fake-play image(s) out of {len(images)}.")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--limit", type=int, default=500, help="max images to read (default 500)")
@@ -178,6 +197,9 @@ def main():
     p.add_argument("--min-score", type=float, default=FACE_MIN_SCORE,
                    help=f"face detection score (default {FACE_MIN_SCORE})")
     p.set_defaults(fn=cmd_classify)
+    p = sub.add_parser("fake-play"); p.add_argument("dir")
+    p.add_argument("--sensitivity", choices=("strict", "normal", "broad"), default="normal")
+    p.set_defaults(fn=cmd_fake_play)
     p = sub.add_parser("tags"); p.add_argument("dir"); p.add_argument("--labels", required=True)
     p.set_defaults(fn=cmd_tags)
     p = sub.add_parser("search"); p.add_argument("dir"); p.add_argument("text")

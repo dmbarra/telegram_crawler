@@ -173,6 +173,31 @@ def visual_duplicates():
     )
 
 
+@bp.get("/api/rules/fake-play/status")
+def fake_play_status():
+    s = current_app.extensions["telegram"].fake_play.snapshot()
+    return jsonify({**s, "size": fmt_size(s["size_bytes"])})
+
+
+@bp.post("/api/rules/fake-play/start")
+def fake_play_start():
+    body = _json_body()
+    sensitivity = body.get("sensitivity", "normal")
+    err = current_app.extensions["telegram"].fake_play.start(sensitivity)
+    if err:
+        return jsonify(error=err), 409
+    return jsonify(ok=True)
+
+
+@bp.post("/api/rules/fake-play/apply")
+def fake_play_apply():
+    _json_body()
+    count, err = current_app.extensions["telegram"].fake_play.apply()
+    if err:
+        return jsonify(error=err), 409
+    return jsonify(count=count, marked=_library().marked_summary()["count"])
+
+
 @bp.route("/files/marked")
 def marked_page():
     import json

@@ -18,6 +18,7 @@ from src.discover import Discovery
 from src.mediainfo import Scanner
 from src.groups import Grouper
 from src.ml import Analyzer, ServiceDown, health
+from src.fake_play import FakePlayFinder
 from src.progress import Progress
 from src.runner import MEDIA_LABELS, build_filter, fetch_channels, normalize_entity, run_job
 
@@ -35,6 +36,7 @@ class TelegramService:
         self.scanner = Scanner(self.library)
         self.analyzer = Analyzer(self.library)
         self.grouper = Grouper(self.library)
+        self.fake_play = FakePlayFinder(self.library)
         self._on_job_done = on_job_done
         self._client = None
         self._job = None

@@ -70,6 +70,18 @@
         <button class="btn danger" id="vdup-apply" disabled>Mark duplicates as To delete</button>
         <span class="msg" id="vdup-msg">Keeps highest resolution, marks lower-quality copies.</span>
       </div>
+      <div class="row">
+        <label>Images with play icon (fake play)
+          <select id="fplay-sens" class="select-inline">
+            <option value="normal" selected>Normal</option>
+            <option value="strict">Strict (fewer false positives)</option>
+            <option value="broad">Broad (catch faint icons)</option>
+          </select>
+        </label>
+        <button class="btn" id="fplay-find">Find</button>
+        <button class="btn danger" id="fplay-apply" disabled>Mark as To delete</button>
+        <span class="msg" id="fplay-msg">Finds image files with a video play button overlay.</span>
+      </div>
     </section>
 
     {% if not channels %}
@@ -299,6 +311,64 @@ if (scanBtn) {
     if (confirm("Mark the lower-resolution duplicate copies as To delete?\n\nNothing is deleted yet. You can review and approve them on the To delete page.")) vdupRule(true);
     else vdupApply.disabled = false;
   });
+
+  const fpSens = document.getElementById("fplay-sens");
+  const fpFind = document.getElementById("fplay-find");
+  const fpApply = document.getElementById("fplay-apply");
+  const fpMsg = document.getElementById("fplay-msg");
+  let fpWasRunning = false;
+  const showFakePlay = async () => {
+    try {
+      const s = await (await fetch("/api/rules/fake-play/status")).json();
+      fpFind.disabled = s.running;
+      if (s.running) {
+        fpWasRunning = true;
+        fpApply.disabled = true;
+        setMsg(fpMsg, `Checking images (${s.mode || "starting"})… ${s.done} of ${s.total} · ${s.found} fake play found`);
+        setTimeout(showFakePlay, 1200);
+        return;
+      }
+      if (fpWasRunning || s.finished_at) {
+        if (s.error && !s.found) {
+          setMsg(fpMsg, s.error, "error");
+        } else if (s.found) {
+          setMsg(fpMsg, `Found ${s.found} fake play image(s) (${s.size}) via ${s.mode}.`, "warn");
+          fpApply.disabled = false;
+        } else if (s.total) {
+          setMsg(fpMsg, `No fake play images found among ${s.total} image(s) (${s.mode}).`, "ok");
+          fpApply.disabled = true;
+        }
+      }
+    } catch (err) {
+      setMsg(fpMsg, "Failed: " + err.message, "error");
+    }
+  };
+  fpFind.addEventListener("click", async () => {
+    fpFind.disabled = fpApply.disabled = true;
+    try {
+      await post("/api/rules/fake-play/start", { sensitivity: fpSens.value });
+      fpWasRunning = true;
+      showFakePlay();
+    } catch (err) {
+      setMsg(fpMsg, "Failed: " + err.message, "error");
+      fpFind.disabled = false;
+    }
+  });
+  fpSens.addEventListener("change", () => { fpApply.disabled = true; });
+  fpApply.addEventListener("click", async () => {
+    if (!confirm("Mark all found 'fake play' images as To delete?\n\nNothing is deleted yet. You can review them on the To delete page.")) return;
+    fpApply.disabled = fpFind.disabled = true;
+    try {
+      const d = await post("/api/rules/fake-play/apply", {});
+      setMsg(fpMsg, `Marked ${d.count} fake play image(s) as To delete. ${d.marked} file(s) are now on the To delete page.`, "ok");
+      updateMarked(d.marked);
+    } catch (err) {
+      setMsg(fpMsg, "Failed: " + err.message, "error");
+      fpApply.disabled = false;
+    }
+    fpFind.disabled = false;
+  });
+  showFakePlay();
 }
 
 const btn = document.getElementById("fm-delete");

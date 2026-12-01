@@ -50,6 +50,10 @@
             <span class="reason-badge short" title="Video is shorter than {{ f.reason.limit }}s">
               Short: {{ f.reason.duration }}s (&lt; {{ f.reason.limit }}s rule)
             </span>
+          {% elif f.reason and f.reason.type == 'fake_play' %}
+            <span class="reason-badge fake-play" title="Image has a fake video play icon overlay (score {{ f.reason.score or '?' }})">
+              ▶ Fake play
+            </span>
           {% elif f.type == 'video' and f.duration %}
             <span class="reason-badge short">Video: {{ f.duration|round(1) }}s</span>
           {% else %}

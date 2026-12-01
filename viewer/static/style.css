@@ -373,6 +373,7 @@ tr.mg-row.error td { color: #f87171; }
                 background: #073642; border: 1px solid #586e75; color: #93a1a1; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
 .reason-badge.dup { color: #2aa198; border-color: #2aa198; }
 .reason-badge.short { color: #b58900; border-color: #b58900; }
+.reason-badge.fake-play { color: #cb4b16; border-color: #cb4b16; font-weight: 600; }
 .reason-badge.manual { color: #839496; border-color: #586e75; }
 .dup-tile { cursor: zoom-in; }
 

@@ -390,6 +390,18 @@ class Library:
                 WHERE kind = 'videos' AND duration IS NOT NULL AND duration < ?
                   AND rating IS NOT 'delete'""", (seconds,))
 
+    def image_candidates_for_play(self) -> list:
+        """Kept images not yet marked To delete, with optional cached CLIP vector."""
+        return self._all(
+            f"""WITH {KEPT}
+                SELECT k.path, k.size, ml.clip
+                FROM kept k
+                LEFT JOIN ml_results ml ON ml.path = k.path
+                WHERE k.kind = 'images'
+                  AND (k.rating IS NULL OR k.rating != 'delete')
+                ORDER BY k.channel_id, k.at DESC"""
+        )
+
     def visual_duplicate_candidates(self) -> list:
         """Kept images that have phash (media_info) or clip (ml_results), not rated 'delete'."""
         return self._all(

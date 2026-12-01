@@ -12,7 +12,7 @@ import threading
 from flask import Flask, jsonify, request
 from waitress import serve
 
-from models import MODEL_ID, Clip, Faces, decode
+from models import MODEL_ID, Clip, Faces, decode, detect_play_icon
 
 MAX_BYTES = 50 * 1024 * 1024
 
@@ -51,6 +51,29 @@ def analyze():
         category=category, category_scores=category_scores, cat_score=cat_score,
         faces=[{"box": f["box"], "score": f["score"], "vector": b64(f["vector"])} for f in found],
     )
+
+
+@app.get("/play-vectors")
+def play_vectors():
+    return jsonify(pos=b64(clip.play_pos), neg=b64(clip.play_neg))
+
+
+@app.post("/detect-play")
+def detect_play():
+    data = request.get_data()
+    if not data:
+        return jsonify(error="empty body"), 400
+    sensitivity = request.args.get("sensitivity", "normal")
+    if sensitivity not in ("strict", "normal", "broad"):
+        sensitivity = "normal"
+    try:
+        pil, bgr = decode(data)
+    except ValueError as e:
+        return jsonify(error=str(e)), 422
+    with infer_lock:
+        vec = clip.embed([pil])[0]
+        res = detect_play_icon(bgr, clip_obj=clip, clip_vec=vec, sensitivity=sensitivity)
+    return jsonify(res)
 
 
 if __name__ == "__main__":
