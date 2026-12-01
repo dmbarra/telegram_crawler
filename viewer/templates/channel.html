@@ -23,6 +23,11 @@
         <option value="{{ key }}" {% if key == current_faces %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
+    <select name="cat" onchange="this.form.submit()">
+      {% for key, label in cat_options.items() %}
+        <option value="{{ key }}" {% if key == current_cat %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
     <select name="sort" onchange="this.form.submit()">
       {% for key, label in sort_options.items() %}
         <option value="{{ key }}" {% if key == current_sort %}selected{% endif %}>{{ label }}</option>

@@ -69,14 +69,17 @@ CREATE TABLE IF NOT EXISTS study_sources (
 
 -- Vectors are float32 little-endian BLOBs, normalized (cosine = dot product).
 CREATE TABLE IF NOT EXISTS ml_results (
-    path         TEXT PRIMARY KEY,
-    model        TEXT NOT NULL,
-    clip         BLOB,
-    width        INTEGER,
-    height       INTEGER,
-    face_count   INTEGER,
-    error        TEXT,
-    processed_at TEXT NOT NULL DEFAULT (datetime('now'))
+    path            TEXT PRIMARY KEY,
+    model           TEXT NOT NULL,
+    clip            BLOB,
+    width           INTEGER,
+    height          INTEGER,
+    face_count      INTEGER,
+    category        TEXT,
+    cat_score       REAL,
+    category_scores TEXT,
+    error           TEXT,
+    processed_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS faces (
@@ -123,7 +126,8 @@ KEPT = """kept AS (
            MAX(f.caption) AS caption, MIN(COALESCE(f.msg_date, f.downloaded_at)) AS at,
            MAX(r.rating) AS rating, MAX(r.reason) AS reason, MAX(m.width) AS width, MAX(m.height) AS height,
            MAX(m.duration) AS duration, MAX(ml.path IS NOT NULL) AS analyzed,
-           MAX(ml.face_count) AS face_count, MAX(ml.error) AS ml_error
+           MAX(ml.face_count) AS face_count, MAX(ml.category) AS category,
+           MAX(ml.cat_score) AS cat_score, MAX(ml.error) AS ml_error
     FROM files f LEFT JOIN ratings r ON r.path = f.path LEFT JOIN media_info m ON m.path = f.path
          LEFT JOIN ml_results ml ON ml.path = f.path
     WHERE f.status = 'downloaded' AND f.channel_id IS NOT NULL GROUP BY f.path
@@ -165,6 +169,11 @@ class Library:
             self._conn.execute("ALTER TABLE ratings ADD COLUMN reason TEXT")
         except sqlite3.OperationalError:
             pass
+        for col in ("category TEXT", "cat_score REAL", "category_scores TEXT"):
+            try:
+                self._conn.execute(f"ALTER TABLE ml_results ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass
 
     def _all(self, sql, args=()):
         with self._lock:
@@ -252,7 +261,7 @@ class Library:
         )
 
     def channel_files(self, channel_id: int, kinds=None, kind="", q="", sort="newest",
-                      limit=50, offset=0, rating="", faces=""):
+                      limit=50, offset=0, rating="", faces="", category=""):
         """(rows, total) for one channel page."""
         where, args = _kinds_filter(kinds)
         where += " AND k.channel_id = ?"
@@ -269,6 +278,11 @@ class Library:
             where += " AND k.rating = ?"
             args.append(rating)
         where += FACE_FILTERS.get(faces, "")
+        if category == "high":
+            where += " AND k.cat_score >= 0.6"
+        elif category:
+            where += " AND k.category = ?"
+            args.append(category)
         total = self._one(f"WITH {KEPT} SELECT COUNT(*) AS n FROM kept k WHERE 1 {where}", args)["n"]
         rows = self._all(
             f"WITH {KEPT} SELECT * FROM kept k WHERE 1 {where} "
@@ -424,8 +438,18 @@ class Library:
         return {"images": row["images"], "done": row["done"], "errors": row["errors"] or 0,
                 "with_faces": row["with_faces"] or 0, "faces": row["faces"] or 0}
 
+    def channel_categories(self, channel_id: int) -> list:
+        """Distinct ML category tags present in one channel."""
+        rows = self._all(
+            f"""WITH {KEPT} SELECT DISTINCT k.category FROM kept k
+                WHERE k.channel_id = ? AND k.category IS NOT NULL AND k.category != ''
+                ORDER BY k.category""",
+            (channel_id,),
+        )
+        return [r["category"] for r in rows]
+
     def save_ml_result(self, path, model, clip=None, width=None, height=None, faces=(),
-                       error=None) -> None:
+                       error=None, category=None, cat_score=None, category_scores=None) -> None:
         """Replace the result for one image. faces: [(x, y, w, h, score, vector bytes)]."""
         with self._lock, self._conn:
             if not self._conn.execute(
@@ -435,9 +459,11 @@ class Library:
                 self._conn.execute(sql, (path,))
             self._conn.execute(
                 """INSERT OR REPLACE INTO ml_results
-                       (path, model, clip, width, height, face_count, error)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (path, model, clip, width, height, None if error else len(faces), error))
+                       (path, model, clip, width, height, face_count,
+                        category, cat_score, category_scores, error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (path, model, clip, width, height, None if error else len(faces),
+                 category, cat_score, category_scores, error))
             self._conn.executemany(
                 "INSERT INTO faces (path, x, y, w, h, score, vector) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(path, *f) for f in faces])

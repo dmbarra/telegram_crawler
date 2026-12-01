@@ -27,6 +27,15 @@ RATING_FILTERS = {"": "All ratings", "good": "Good", "bad": "Not good",
                   "delete": "To delete", "none": "Not rated"}
 FACE_FILTER_LABELS = {"": "All (faces)", "yes": "With faces", "no": "No faces",
                       "none": "Not analyzed"}
+DEFAULT_CITY_TAGS = ("paris", "tokyo", "rome", "london", "berlin", "oslo")
+
+
+def _category_options(lib, channel: int) -> dict:
+    opts = {"": "All tags", "high": "High score (≥ 60%)"}
+    seen = list(dict.fromkeys([*lib.channel_categories(channel), *DEFAULT_CITY_TAGS]))
+    for tag in seen:
+        opts[tag] = tag.capitalize()
+    return opts
 
 
 def _library():
@@ -91,6 +100,10 @@ def channel_page(channel):
     faces = request.args.get("faces", "")
     if faces not in FACE_FILTER_LABELS:
         faces = ""
+    cat_options = _category_options(lib, channel)
+    cat = request.args.get("cat", "")
+    if cat not in cat_options:
+        cat = ""
     q = request.args.get("q", "").strip().lower()
     sort_key = _normalize_sort(request.args.get("sort", DEFAULT_SORT))
     per = _per_page()
@@ -121,17 +134,18 @@ def channel_page(channel):
         face_query = {"id": face_id, "name": query["path"].rsplit("/", 1)[-1], "min": min_score}
     else:
         _, total = lib.channel_files(channel, VIEW_KINDS, TYPES[kind], q, limit=0,
-                                     rating=rating, faces=faces)
+                                     rating=rating, faces=faces, category=cat)
         pages = max(1, math.ceil(total / per))
         page = min(max(page, 1), pages)
         rows, _ = lib.channel_files(channel, VIEW_KINDS, TYPES[kind], q, sort_key,
-                                    limit=per, offset=(page - 1) * per, rating=rating, faces=faces)
+                                    limit=per, offset=(page - 1) * per, rating=rating,
+                                    faces=faces, category=cat)
     files = [file_item(r) for r in rows]
     for f in files:
         f["score"] = scores.get(f["rel"])
     url_args = {k: v for k, v in ({"face": face_id, "min": min_score} if face_query else
                                   {"type": kind, "sort": sort_key, "q": q, "rating": rating,
-                                   "faces": faces}).items() if v}
+                                   "faces": faces, "cat": cat}).items() if v}
 
     resp = make_response(render_template(
         "channel.html",
@@ -152,6 +166,8 @@ def channel_page(channel):
         min_scores=MIN_SCORES,
         current_faces=faces,
         face_options=FACE_FILTER_LABELS,
+        current_cat=cat,
+        cat_options=cat_options,
         current_type=kind,
         current_rating=rating,
         rating_options=RATING_FILTERS,

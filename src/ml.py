@@ -153,8 +153,11 @@ class Analyzer:
             if out.get("model") != model:
                 raise ServiceDown("The ML service changed its model during the run. Start again.")
             outs.append(out)
-        clip, faces = combine(outs)
-        self.library.save_ml_result(rel, model, clip, outs[0].get("width"), outs[0].get("height"), faces)
+        clip, faces, category, cat_score, category_scores = combine(outs)
+        self.library.save_ml_result(
+            rel, model, clip, outs[0].get("width"), outs[0].get("height"), faces,
+            category=category, cat_score=cat_score, category_scores=category_scores,
+        )
         return True, len(faces)
 
 
@@ -181,7 +184,8 @@ def _vec(b64) -> np.ndarray:
 
 
 def combine(outs) -> tuple:
-    """One image vector (mean of frames) and the faces of all frames, each person once."""
+    """One image vector (mean of frames), faces of all frames (each person once),
+    and averaged zero-shot classification."""
     clip = np.mean([_vec(o["clip"]) for o in outs], axis=0)
     clip /= np.linalg.norm(clip) or 1.0
     faces, kept = [], []
@@ -192,4 +196,17 @@ def combine(outs) -> tuple:
                 continue
             kept.append(v)
             faces.append((*f["box"], f["score"], v.astype("<f4").tobytes()))
-    return clip.astype("<f4").tobytes(), faces
+
+    score_dicts = [o["category_scores"] for o in outs if isinstance(o.get("category_scores"), dict)]
+    if score_dicts:
+        keys = score_dicts[0].keys()
+        avg_scores = {k: round(sum(d.get(k, 0.0) for d in score_dicts) / len(score_dicts), 4) for k in keys}
+        category = max(avg_scores, key=avg_scores.get)
+        category_scores = json.dumps(avg_scores)
+    else:
+        category = outs[0].get("category")
+        category_scores = None
+
+    score_vals = [o["cat_score"] for o in outs if o.get("cat_score") is not None]
+    cat_score = round(sum(score_vals) / len(score_vals), 3) if score_vals else None
+    return clip.astype("<f4").tobytes(), faces, category, cat_score, category_scores

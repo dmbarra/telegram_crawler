@@ -57,6 +57,9 @@ def _cover(value):
 def file_item(row) -> dict:
     name = row["path"].rsplit("/", 1)[-1]
     caption = (row["caption"] or "").strip().replace("\n", " ")
+    keys = row.keys()
+    category = (row["category"] or "") if "category" in keys else ""
+    cat_score = row["cat_score"] if "cat_score" in keys else None
     return {
         "rel": row["path"],
         "name": name,
@@ -69,18 +72,24 @@ def file_item(row) -> dict:
         "date": (row["at"] or "")[:16].replace("T", " "),
         "rating": row["rating"] or "",
         "info": media_info_str(row["width"], row["height"], row["duration"]),
-        "ml": ml_str(row["analyzed"], row["face_count"], row["ml_error"]),
+        "ml": ml_str(row["analyzed"], row["face_count"], row["ml_error"], category, cat_score),
         "face_count": row["face_count"] or 0,
+        "category": category,
+        "cat_score": cat_score,
         "channel": row["channel_id"],
     }
 
 
-def ml_str(analyzed, face_count, error) -> str:
+def ml_str(analyzed, face_count, error, category: str = "", cat_score=None) -> str:
     if not analyzed:
         return ""
     if error:
         return "Analysis failed"
-    return f"Analyzed · {face_count} face{'s' if face_count != 1 else ''}"
+    parts = ["Analyzed"]
+    if category:
+        parts.append(f"{category} ({cat_score:.0%})" if cat_score is not None else category)
+    parts.append(f"{face_count} face{'s' if face_count != 1 else ''}")
+    return " · ".join(parts)
 
 
 def fmt_duration(seconds: float) -> str:

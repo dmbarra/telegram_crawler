@@ -1,10 +1,11 @@
 """Standalone ML test on a folder of images. Local only, prints results, writes nothing.
 
-    tags    DIR --labels "selfie,x-ray,skin,document"   best label per image (CLIP zero-shot)
-    search  DIR "text"                                  images closest to a text (CLIP)
-    similar DIR IMAGE                                   images closest to one image (CLIP)
-    faces   DIR                                         faces per image + pairs that look like the same person
-    match   IMAGE_A IMAGE_B                             compare the faces of two images
+    classify DIR                                        classify images + detect faces (accuracy test)
+    tags     DIR --labels "selfie,x-ray,skin,document"  best label per image (CLIP zero-shot)
+    search   DIR "text"                                 images closest to a text (CLIP)
+    similar  DIR IMAGE                                  images closest to one image (CLIP)
+    faces    DIR                                        faces per image + pairs that look like the same person
+    match    IMAGE_A IMAGE_B                            compare the faces of two images
 
 --limit and --top go before the command:  ml_test.py --top 50 search /images "x-ray"
 
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from models import SAME_PERSON, Clip, Faces, decode
+from models import FACE_MIN_SCORE, SAME_PERSON, Clip, Faces, decode
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
@@ -142,11 +143,41 @@ def cmd_match(args):
             print(f"A#{i} vs B#{j}: {score:.3f}  {verdict}")
 
 
+def cmd_classify(args):
+    """Test zero-shot classification and face detection on a folder."""
+    clip = Clip()
+    faces = Faces(args.min_score)
+    images = list_images(args.dir, args.limit)
+    print(f"Testing {len(images)} image(s) with FACE_MIN_SCORE={args.min_score}...\n")
+    print(f"{'Image':<40} {'Tag':<12} {'Conf':<7} {'Score':<7} {'Faces':<5}")
+    print("-" * 76)
+    counts = {}
+    with_faces = 0
+    for p in images:
+        loaded = load(p)
+        if not loaded:
+            continue
+        pil, bgr = loaded
+        vec = clip.embed([pil])[0]
+        cat, scores, cat_score = clip.classify(vec)
+        found = faces.find(bgr)
+        counts[cat] = counts.get(cat, 0) + 1
+        if found:
+            with_faces += 1
+        print(f"{short(p):<40} {cat:<12} {scores[cat]:<6.0%} {cat_score:<6.0%} {len(found)}")
+    print("\nSummary by tag:", ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
+    print(f"Images with faces: {with_faces}/{sum(counts.values())}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--limit", type=int, default=500, help="max images to read (default 500)")
     ap.add_argument("--top", type=int, default=20, help="results to show (default 20)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("classify"); p.add_argument("dir")
+    p.add_argument("--min-score", type=float, default=FACE_MIN_SCORE,
+                   help=f"face detection score (default {FACE_MIN_SCORE})")
+    p.set_defaults(fn=cmd_classify)
     p = sub.add_parser("tags"); p.add_argument("dir"); p.add_argument("--labels", required=True)
     p.set_defaults(fn=cmd_tags)
     p = sub.add_parser("search"); p.add_argument("dir"); p.add_argument("text")
@@ -159,7 +190,8 @@ def main():
             p.add_argument("dir")
         else:
             p.add_argument("image_a"); p.add_argument("image_b")
-        p.add_argument("--min-score", type=float, default=0.8, help="face detection score (default 0.8)")
+        p.add_argument("--min-score", type=float, default=FACE_MIN_SCORE,
+                       help=f"face detection score (default {FACE_MIN_SCORE})")
         p.set_defaults(fn=fn)
     args = ap.parse_args()
     args.fn(args)

@@ -30,7 +30,7 @@ def b64(vector) -> str:
 
 @app.get("/health")
 def health():
-    return jsonify(ok=True, model=MODEL_ID)
+    return jsonify(ok=True, model=MODEL_ID, categories=clip.category_names)
 
 
 @app.post("/analyze")
@@ -44,9 +44,11 @@ def analyze():
         return jsonify(error=str(e)), 422
     with infer_lock:
         vector = clip.embed([pil])[0]
+        category, category_scores, cat_score = clip.classify(vector)
         found = faces.find(bgr)
     return jsonify(
         model=MODEL_ID, width=pil.width, height=pil.height, clip=b64(vector),
+        category=category, category_scores=category_scores, cat_score=cat_score,
         faces=[{"box": f["box"], "score": f["score"], "vector": b64(f["vector"])} for f in found],
     )
 

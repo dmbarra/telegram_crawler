@@ -13,7 +13,8 @@
         <div class="tile" data-src="{{ src }}" data-type="image" data-channel="{{ f.channel }}" data-rel="{{ f.rel }}"
              data-rating="{{ f.rating }}" data-ml="{{ f.ml }}" data-faces="{{ f.face_count }}" data-name="{{ f.label }}" data-size="{{ f.size_str }}">
           <span class="rate-badge"></span>
-          {% if f.score is not none %}<span class="score-badge" title="Match score">{{ "%.2f"|format(f.score) }}</span>{% endif %}
+          {% if f.score is not none %}<span class="score-badge" title="Match score">{{ "%.2f"|format(f.score) }}</span>
+          {% elif f.category %}<span class="cat-badge {{ f.category }}" title="{{ f.ml }}">{{ f.category }}{% if f.cat_score is not none and f.cat_score >= 0.5 %} · {{ (f.cat_score * 100)|round|int }}%{% endif %}</span>{% endif %}
           <img src="{{ src }}" loading="lazy" decoding="async" alt="">
           <div class="label" title="{{ f.name }}">{{ f.label }}</div>
         </div>
@@ -21,7 +22,8 @@
         <div class="tile video" data-src="{{ src }}" data-type="video" data-channel="{{ f.channel }}" data-rel="{{ f.rel }}"
              data-rating="{{ f.rating }}" data-ml="{{ f.ml }}" data-faces="{{ f.face_count }}" data-name="{{ f.label }}" data-size="{{ f.size_str }}">
           <span class="rate-badge"></span>
-          {% if f.score is not none %}<span class="score-badge" title="Match score">{{ "%.2f"|format(f.score) }}</span>{% endif %}
+          {% if f.score is not none %}<span class="score-badge" title="Match score">{{ "%.2f"|format(f.score) }}</span>
+          {% elif f.category %}<span class="cat-badge {{ f.category }}" title="{{ f.ml }}">{{ f.category }}{% if f.cat_score is not none and f.cat_score >= 0.5 %} · {{ (f.cat_score * 100)|round|int }}%{% endif %}</span>{% endif %}
           <img class="thumb" src="/thumb?p={{ f.rel|urlencode }}"
                loading="lazy" decoding="async" alt=""
                onerror="this.remove()">
