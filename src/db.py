@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS files (
     media_key     TEXT PRIMARY KEY,
     channel_id    INTEGER,
     message_id    INTEGER,
+    grouped_id    INTEGER,
     path          TEXT NOT NULL,
     kind          TEXT,
     mime          TEXT,
@@ -42,6 +43,7 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
 CREATE INDEX IF NOT EXISTS idx_files_sha ON files(channel_id, sha256);
+CREATE INDEX IF NOT EXISTS idx_files_channel_msg ON files(channel_id, message_id);
 
 CREATE TABLE IF NOT EXISTS ratings (
     path     TEXT PRIMARY KEY,
@@ -174,6 +176,11 @@ class Library:
                 self._conn.execute(f"ALTER TABLE ml_results ADD COLUMN {col}")
             except sqlite3.OperationalError:
                 pass
+        try:
+            self._conn.execute("ALTER TABLE files ADD COLUMN grouped_id INTEGER")
+        except sqlite3.OperationalError:
+            pass
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_files_channel_msg ON files(channel_id, message_id)")
 
     def _all(self, sql, args=()):
         with self._lock:
@@ -192,18 +199,19 @@ class Library:
         return self._one("SELECT * FROM files WHERE media_key = ?", (media_key,))
 
     def save_file(self, media_key, channel_id, message_id, path, kind, mime, size,
-                  sha256, caption, msg_date) -> None:
+                  sha256, caption, msg_date, grouped_id=None) -> None:
         self._run(
-            """INSERT INTO files (media_key, channel_id, message_id, path, kind, mime, size,
+            """INSERT INTO files (media_key, channel_id, message_id, grouped_id, path, kind, mime, size,
                                   sha256, caption, msg_date)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (media_key) DO UPDATE SET
                    channel_id = excluded.channel_id, message_id = excluded.message_id,
+                   grouped_id = COALESCE(excluded.grouped_id, files.grouped_id),
                    path = excluded.path, kind = excluded.kind, mime = excluded.mime,
                    size = excluded.size, sha256 = excluded.sha256, caption = excluded.caption,
                    msg_date = excluded.msg_date, status = 'downloaded',
                    downloaded_at = datetime('now'), deleted_at = NULL""",
-            (media_key, channel_id, message_id, path, kind, mime, size, sha256, caption, msg_date),
+            (media_key, channel_id, message_id, grouped_id, path, kind, mime, size, sha256, caption, msg_date),
         )
 
     def find_copy(self, channel_id: int, sha256: str, exclude: str):
@@ -472,7 +480,12 @@ class Library:
         return self._all("SELECT id, x, y, w, h, score FROM faces WHERE path = ? ORDER BY x", (path,))
 
     def face(self, face_id: int):
-        return self._one("SELECT id, path, vector FROM faces WHERE id = ?", (face_id,))
+        return self._one(
+            """SELECT fc.id, fc.path, fc.x, fc.y, fc.w, fc.h, fc.vector, r.width, r.height
+               FROM faces fc LEFT JOIN ml_results r ON r.path = fc.path
+               WHERE fc.id = ?""",
+            (face_id,),
+        )
 
     def channel_faces(self, channel_id: int) -> list:
         """(id, path, vector) of every face in the kept files of one channel."""
@@ -480,6 +493,130 @@ class Library:
             """SELECT id, path, vector FROM faces WHERE path IN
                    (SELECT path FROM files WHERE status = 'downloaded' AND channel_id = ?)""",
             (channel_id,))
+
+    def all_faces(self) -> list:
+        """(id, path, vector) of every face across all kept files in all channels."""
+        return self._all(
+            """SELECT id, path, vector FROM faces WHERE path IN
+                   (SELECT path FROM files WHERE status = 'downloaded' AND channel_id IS NOT NULL)"""
+        )
+
+    def group_faces(self, kind: str, group_id: int) -> list:
+        """Face records belonging to files in the given automatic group."""
+        if kind == "look":
+            paths_sql = "SELECT path FROM look_members WHERE group_id = ?"
+        else:
+            paths_sql = "SELECT DISTINCT fc.path FROM face_members m JOIN faces fc ON fc.id = m.face_id WHERE m.group_id = ?"
+        return self._all(
+            f"""SELECT fc.id, fc.path, fc.x, fc.y, fc.w, fc.h, fc.score, fc.vector,
+                       r.width, r.height
+                FROM faces fc
+                JOIN files f ON f.path = fc.path AND f.status = 'downloaded'
+                LEFT JOIN ml_results r ON r.path = fc.path
+                WHERE fc.path IN ({paths_sql})
+                GROUP BY fc.id
+                ORDER BY fc.score DESC""",
+            (group_id,),
+        )
+
+    def package_siblings(self, matched_paths: list, max_msg_gap: int = 12, max_seconds: int = 10) -> dict:
+        """Find kept images/videos in the same Telegram package/post as any path in `matched_paths`.
+
+        Uses: (1) Telegram grouped_id (album), (2) tight (channel_id, message_id, msg_date) burst,
+        and (3) non-generic shared caption within the same channel.
+        Returns {path: {"anchor": anchor_path, "reason": "album"|"burst"|"caption"}}.
+        """
+        if not matched_paths:
+            return {}
+        from datetime import datetime
+
+        def _parse_dt(raw):
+            if not raw:
+                return None
+            try:
+                return datetime.fromisoformat(raw).replace(tzinfo=None)
+            except ValueError:
+                return None
+
+        matched_set = set(matched_paths)
+        marks = ",".join("?" * len(matched_paths))
+        anchors = self._all(
+            f"""SELECT path, channel_id, message_id, grouped_id, msg_date, caption, sha256
+                FROM files
+                WHERE status = 'downloaded' AND channel_id IS NOT NULL AND path IN ({marks})""",
+            list(matched_paths),
+        )
+        # Also include cross-channel forwards of the exact same file (matching sha256) as anchors
+        shas = sorted({a["sha256"] for a in anchors if a["sha256"]})
+        if shas:
+            sha_marks = ",".join("?" * len(shas))
+            extra_anchors = self._all(
+                f"""SELECT path, channel_id, message_id, grouped_id, msg_date, caption, sha256
+                    FROM files
+                    WHERE status = 'downloaded' AND channel_id IS NOT NULL AND sha256 IN ({sha_marks})""",
+                shas,
+            )
+            anchors = list(anchors) + list(extra_anchors)
+
+        by_channel = {}
+        for a in anchors:
+            by_channel.setdefault(a["channel_id"], []).append({
+                "path": a["path"],
+                "msg_id": a["message_id"],
+                "grouped_id": a["grouped_id"],
+                "dt": _parse_dt(a["msg_date"]),
+                "caption": (a["caption"] or "").strip(),
+            })
+
+        out = {}
+        for ch_id, ch_anchors in by_channel.items():
+            rows = self._all(
+                f"""SELECT path, message_id, grouped_id, msg_date, caption
+                    FROM files
+                    WHERE status = 'downloaded' AND channel_id = ? AND kind IN {ML_KINDS}""",
+                (ch_id,),
+            )
+            cap_counts = {}
+            for r in rows:
+                cap = (r["caption"] or "").strip()
+                if len(cap) >= 8:
+                    cap_counts[cap] = cap_counts.get(cap, 0) + 1
+
+            by_grouped = {}
+            by_cap = {}
+            burst_anchors = []
+            for a in ch_anchors:
+                if a["grouped_id"] is not None:
+                    by_grouped.setdefault(a["grouped_id"], a["path"])
+                cap = a["caption"]
+                if len(cap) >= 8 and cap_counts.get(cap, 999) <= 25:
+                    by_cap.setdefault(cap, a["path"])
+                if a["msg_id"] is not None and a["dt"] is not None:
+                    burst_anchors.append(a)
+
+            for r in rows:
+                p = r["path"]
+                if p in matched_set or p in out:
+                    continue
+                gid = r["grouped_id"]
+                if gid is not None and gid in by_grouped:
+                    out[p] = {"anchor": by_grouped[gid], "reason": "album"}
+                    continue
+                mid, dt = r["message_id"], _parse_dt(r["msg_date"])
+                if mid is not None and dt is not None:
+                    hit = next(
+                        (a["path"] for a in burst_anchors
+                         if abs(mid - a["msg_id"]) <= max_msg_gap
+                         and abs((dt - a["dt"]).total_seconds()) <= max_seconds),
+                        None,
+                    )
+                    if hit:
+                        out[p] = {"anchor": hit, "reason": "burst"}
+                        continue
+                cap = (r["caption"] or "").strip()
+                if cap and cap in by_cap:
+                    out[p] = {"anchor": by_cap[cap], "reason": "caption"}
+        return out
 
     def kept_rows(self, paths) -> list:
         """Kept rows for the given paths, in the same order."""

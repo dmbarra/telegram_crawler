@@ -220,7 +220,8 @@ async function drawFaces(tile) {
     box.appendChild(tag);
     box.addEventListener("click", (e) => {
       e.stopPropagation();
-      location.href = `/viewer/${channel}?face=${f.id}`;
+      const base = document.getElementById("main").dataset.faceUrl;
+      location.href = base ? `${base}${f.id}` : `/viewer/${channel}?face=${f.id}`;
     });
     wrap.appendChild(box);
   });

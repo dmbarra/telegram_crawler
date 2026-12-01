@@ -58,6 +58,7 @@
           <option value="{{ m }}" {% if m == face_query.min %}selected{% endif %}>{{ m }}{% if m == 0.363 %} (default){% endif %}</option>
         {% endfor %}
       </select>
+      <a class="btn small primary" href="{{ url_for('groups.person_page', face=face_query.id, min=face_query.min) }}">All channels &amp; packages →</a>
       <a class="btn small" href="{{ url_for('viewer.channel_page', channel=channel) }}">× Clear</a>
     </form>
   {% endif %}

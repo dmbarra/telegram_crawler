@@ -134,7 +134,7 @@ def paginate(items: list, per: int, page: int) -> dict:
             "window": page_window(page, pages), "first_index": (page - 1) * per + 1}
 
 
-def _face_crop(row) -> str:
+def face_crop(row) -> str:
     """CSS background that shows a square around the face, from the full image."""
     W, H = row["width"], row["height"]
     if not (W and H and row["w"]):
@@ -146,6 +146,10 @@ def _face_crop(row) -> str:
     py = top / (H - side) * 100 if H > side else 0
     return (f"background-size: {W / side * 100:.1f}% {H / side * 100:.1f}%; "
             f"background-position: {px:.1f}% {py:.1f}%;")
+
+
+def _face_crop(row) -> str:
+    return face_crop(row)
 
 
 def group_card(row, kind: str) -> dict:

@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Person #{{ query_face.id }} · Media Viewer{% endblock %}
+
+{% block body %}
+<header>
+  {% if from_kind and from_gid is not none %}
+    <a href="{{ url_for('groups.group_page', kind=from_kind, gid=from_gid) }}" class="btn">← Group {{ from_gid }}</a>
+  {% else %}
+    <a href="{{ url_for('groups.groups_page', kind='face') }}" class="btn">← By face</a>
+  {% endif %}
+  <a href="{{ url_for('viewer.index') }}" class="btn">Channels</a>
+  <h1>Cross-Group Person View</h1>
+  <div class="stats">
+    {% if total %}{{ first_index }}–{{ first_index + files|length - 1 }} of {% endif %}{{ total }}
+    file{% if total != 1 %}s{% endif %} ({{ face_count }} face + {{ pkg_count }} package) · {{ channel_count }} channel{% if channel_count != 1 %}s{% endif %}
+  </div>
+</header>
+
+<main id="main" data-face-url="/viewer/person?{% if from_kind and from_gid is not none %}from_kind={{ from_kind }}&from_gid={{ from_gid }}&{% endif %}face=" style="--tile-size: {{ tile_size }}px;">
+  <form class="banner" method="get">
+    {% if query_face.crop %}
+      <span class="face-thumb small" style="background-image: url('{{ query_face.src }}'); {{ query_face.crop }}"></span>
+    {% endif %}
+    <input type="hidden" name="face" value="{{ query_face.id }}">
+    {% if from_kind and from_gid is not none %}
+      <input type="hidden" name="from_kind" value="{{ from_kind }}">
+      <input type="hidden" name="from_gid" value="{{ from_gid }}">
+    {% endif %}
+    <span>Face #{{ query_face.id }} (<b>{{ query_face.name }}</b>) · score ≥</span>
+    <select name="min" onchange="this.form.submit()" title="Higher = stricter match">
+      {% for m in min_scores %}
+        <option value="{{ m }}" {% if m == query_face.min %}selected{% endif %}>{{ m }}{% if m == 0.363 %} (default){% endif %}</option>
+      {% endfor %}
+    </select>
+    <input type="hidden" name="pkg" value="{{ '1' if include_pkg else '0' }}" id="pkg-hidden">
+    <label class="check-inline">
+      <input type="checkbox" {% if include_pkg %}checked{% endif %}
+             onchange="document.getElementById('pkg-hidden').value = this.checked ? '1' : '0'; this.form.submit();">
+      Include same-package images (metadata)
+    </label>
+    <select name="sort" onchange="this.form.submit()">
+      {% for key, label in sort_options.items() %}
+        <option value="{{ key }}" {% if key == sort_mode %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </form>
+
+  {% include "_grid.html" %}
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='viewer.js') }}"></script>
+{% endblock %}

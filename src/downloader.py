@@ -80,6 +80,7 @@ async def download_file(message, channel, library, progress):
             key, channel["id"], message.id, rel, media_folder(message),
             message.file.mime_type if message.file else None, file_size, sha,
             message.message or None, message.date.isoformat() if message.date else None,
+            grouped_id=getattr(message, "grouped_id", None),
         )
 
     progress.file_end(message.id, result)

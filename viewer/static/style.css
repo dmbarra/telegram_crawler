@@ -330,6 +330,19 @@ tr.mg-row.error td { color: #f87171; }
 .tile .cat-badge.paris { border-color: #60a5fa; color: #bfdbfe; }
 .tile .cat-badge.tokyo { border-color: #34d399; color: #a7f3d0; }
 .tile .cat-badge.berlin { border-color: #c084fc; color: #e9d5ff; }
+.tile .pkg-badge { position: absolute; top: 8px; left: 8px; z-index: 2; padding: 2px 8px;
+  border-radius: 999px; font-size: 11px; font-weight: 600; background: #b58900; color: #002b36; }
+
+.face-strip-box { padding: 10px 14px; }
+.face-strip { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.face-chip { position: relative; display: inline-flex; align-items: center; text-decoration: none;
+             border: 2px solid #2a2f3a; border-radius: 8px; overflow: hidden; transition: border-color .15s, transform .15s; }
+.face-chip:hover { border-color: #22d3ee; transform: scale(1.05); }
+.face-thumb { width: 52px; height: 52px; display: block; background-color: #0b0d11; background-repeat: no-repeat; }
+.face-thumb.small { width: 34px; height: 34px; border-radius: 6px; flex-shrink: 0; }
+.face-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.face-chip-count { position: absolute; right: 2px; bottom: 2px; background: rgba(0, 0, 0, .82);
+                   color: #22d3ee; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 999px; }
 .banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 14px;
           margin: 10px 0; border: 1px solid #155e75; border-radius: 8px; color: #a5f3fc; }
 
