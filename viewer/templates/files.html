@@ -53,6 +53,13 @@
         <span class="msg" id="mk-msg">Clear takes every file off the list. No file is deleted.</span>
       </div>
       <div class="row">
+        <span>Views:</span>
+        {% for v in mark_views %}
+          <a href="/files/marked?type={{ v.type }}" class="btn{% if v.count %} danger{% endif %}" data-type="{{ v.type }}"
+             title="Open this view to keep, delete one, or delete all">{{ v.label }} ({{ v.count }}{% if v.count %} · {{ v.size_str }}{% endif %})</a>
+        {% endfor %}
+      </div>
+      <div class="row">
         <label>Videos shorter than
           <input type="number" id="short-sec" value="5" min="1" max="3600" step="1" class="num-input"> s</label>
         <button class="btn" id="short-find">Find</button>
@@ -240,6 +247,14 @@ if (scanBtn) {
     mkLink.textContent = `To delete (${n})`;
     mkLink.classList.toggle("danger", n > 0);
     mkClear.disabled = n === 0;
+    fetch("/api/files/marked/counts").then((r) => r.json()).then((d) => {
+      for (const v of d.views) {
+        const el = document.querySelector(`a[data-type="${v.type}"]`);
+        if (!el) continue;
+        el.textContent = `${v.label} (${v.count}${v.count ? " · " + v.size_str : ""})`;
+        el.classList.toggle("danger", v.count > 0);
+      }
+    }).catch(() => {});
   };
   mkClear.addEventListener("click", async () => {
     if (!confirm(`Take all ${mkCount.textContent} file(s) off the To delete list?\n\nNo file is deleted. Marks from rules and from the Viewer are both cleared.`)) return;

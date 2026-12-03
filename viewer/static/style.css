@@ -358,9 +358,13 @@ tr.mg-row.error td { color: #f87171; }
 .select-inline { margin-left: 6px; padding: 4px 8px; font-size: 13px; background: #073642; color: #93a1a1;
                  border: 1px solid #586e75; border-radius: 4px; }
 .tile { position: relative; }
-.tile .unmark-btn { position: absolute; top: 6px; right: 6px; z-index: 3; padding: 2px 8px; font-size: 11px;
-                    background: rgba(0, 43, 54, 0.85); color: #859900; border: 1px solid #859900; border-radius: 4px; }
+.tile .tile-actions { position: absolute; top: 6px; right: 6px; z-index: 3; display: flex; gap: 4px; }
+.tile .unmark-btn, .tile .del-one-btn { padding: 2px 8px; font-size: 11px; border-radius: 4px;
+                    background: rgba(0, 43, 54, 0.85); color: #859900; border: 1px solid #859900; }
 .tile .unmark-btn:hover { background: #859900; color: #002b36; font-weight: bold; }
+.tile .del-one-btn { color: #fca5a5; border-color: #ef4444; }
+.tile .del-one-btn:hover:not(:disabled) { background: #ef4444; color: #002b36; font-weight: bold; }
+.mk-tabs { flex-wrap: wrap; margin-bottom: 10px; }
 
 .check-inline { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;
                 color: #93a1a1; margin-left: 10px; user-select: none; }
@@ -398,3 +402,17 @@ tr.mg-row.error td { color: #f87171; }
 .compare-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: #93a1a1; flex-wrap: wrap; }
 .res-badge, .size-badge { background: #073642; padding: 2px 6px; border-radius: 3px; border: 1px solid #586e75; font-size: 11px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 18px; border-top: 1px solid #073642; padding-top: 16px; }
+
+.other-groups { padding: 10px 14px; }
+.og-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.og-row > .btn { min-width: 170px; }
+.og-thumbs { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.og-thumb { position: relative; width: 64px; height: 64px; border-radius: 6px; overflow: hidden;
+            border: 1px solid #2a2f3a; background: #0b0d11; display: block; }
+.og-thumb:hover { border-color: #22d3ee; }
+.og-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.og-tag { position: absolute; left: 2px; bottom: 2px; font-size: 9px; padding: 0 4px; border-radius: 3px;
+          background: rgba(0, 0, 0, .82); }
+.og-tag.face { color: #22d3ee; }
+.og-tag.package { color: #b58900; }
+.og-more { font-size: 12px; color: #9ca3af; padding: 0 6px; }

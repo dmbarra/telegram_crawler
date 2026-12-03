@@ -5,6 +5,7 @@ import shutil
 from flask import Blueprint, abort, current_app, jsonify, render_template, request
 
 from src.config import DOWNLOADS_DIR
+from src.db import MARK_TYPES
 from src.dedup import find_visual_duplicates
 from viewer.download_routes import _json_body
 from viewer.helpers import card, file_item, fmt_size, page_window
@@ -20,6 +21,24 @@ def _library():
     return current_app.extensions["telegram"].library
 
 
+MARK_LABELS = {"duplicate": "Duplicates", "fake_play": "Fake play",
+               "short_video": "Short videos", "manual": "Manual"}
+
+
+def _mark_type_arg(value):
+    if value in (None, "", "all"):
+        return None
+    if value not in MARK_TYPES:
+        abort(400)
+    return value
+
+
+def _mark_views(lib):
+    counts = lib.marked_counts()
+    return [{"type": t, "label": MARK_LABELS[t], "count": counts[t]["count"],
+             "size_str": fmt_size(counts[t]["size"])} for t in MARK_TYPES]
+
+
 @bp.route("/files")
 def files_page():
     lib = _library()
@@ -27,7 +46,8 @@ def files_page():
     disk = shutil.disk_usage(DOWNLOADS_DIR)
     marked = lib.marked_summary()
     common = {"free_str": fmt_size(disk.free), "disk_str": fmt_size(disk.total),
-              "marked": marked["count"], "marked_size": fmt_size(marked["size"])}
+              "marked": marked["count"], "marked_size": fmt_size(marked["size"]),
+              "mark_views": _mark_views(lib)}
 
     channel = request.args.get("c", type=int)
     if channel is None:
@@ -202,9 +222,9 @@ def fake_play_apply():
 def marked_page():
     import json
     lib = _library()
-    marked = lib.marked_summary()
+    mark_type = _mark_type_arg(request.args.get("type"))
     entries = []
-    for r in lib.marked_files():
+    for r in lib.marked_files(mark_type):
         item = file_item(r)
         item["channel_title"] = r["title"]
         item["duration"] = r["duration"]
@@ -217,14 +237,25 @@ def marked_page():
                 reason_obj = {"type": "text", "text": raw_reason}
         item["reason"] = reason_obj
         entries.append(item)
-    return render_template("marked.html", entries=entries, count=marked["count"],
-                           size_str=fmt_size(marked["size"]))
+    total = lib.marked_summary()
+    return render_template("marked.html", entries=entries, count=len(entries),
+                           size_str=fmt_size(sum(e["size"] for e in entries)),
+                           mark_type=mark_type, mark_label=MARK_LABELS.get(mark_type, "All"),
+                           mark_views=_mark_views(lib), total=total["count"],
+                           total_str=fmt_size(total["size"]))
+
+
+@bp.get("/api/files/marked/counts")
+def marked_counts():
+    return jsonify(views=_mark_views(_library()))
 
 
 @bp.post("/api/files/marked/clear")
 def clear_marked():
-    _json_body()
-    return jsonify(cleared=_library().clear_marked())
+    body = _json_body()
+    lib = _library()
+    cleared = lib.clear_marked(_mark_type_arg(body.get("type")))
+    return jsonify(cleared=cleared, marked=lib.marked_summary()["count"])
 
 
 @bp.post("/api/files/delete")
@@ -232,7 +263,7 @@ def delete_files():
     body = _json_body()
     paths = body.get("paths") or []
     if body.get("marked") is True:
-        paths = [r["path"] for r in _library().marked_files()]
+        paths = [r["path"] for r in _library().marked_files(_mark_type_arg(body.get("type")))]
         if not paths:
             return jsonify(error="No files are marked to delete"), 409
     channels = body.get("channels") or []
@@ -246,4 +277,4 @@ def delete_files():
     if err:
         return jsonify(error=err), 409
     return jsonify(removed=summary["removed"], freed=fmt_size(summary["freed"]),
-                   failed=summary["failed"])
+                   failed=summary["failed"], marked=_library().marked_summary()["count"])

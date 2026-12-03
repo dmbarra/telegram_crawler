@@ -45,6 +45,37 @@
     </select>
   </form>
 
+  {% if total %}
+    <section class="tools other-groups">
+      <div class="row">
+        <b>Also in other groups</b>
+        <span class="muted">({{ titles[group_kind]|lower }}{% if from_kind and from_gid is not none %}, not counting group {{ from_gid }}{% endif %})</span>
+      </div>
+      {% for g in other_groups %}
+        <div class="og-row">
+          <a class="btn small" href="{{ g.url }}">Group {{ g.id }} · {{ g.count }} photo{% if g.count != 1 %}s{% endif %}</a>
+          <div class="og-thumbs">
+            {% for t in g.thumbs %}
+              <a class="og-thumb" href="/media?p={{ t.rel|urlencode }}" target="_blank" rel="noopener"
+                 title="{{ t.name }} · {{ 'face match' if t.by == 'face' else 'same package (metadata)' }}">
+                <img src="{{ '/thumb' if t.video else '/media' }}?p={{ t.rel|urlencode }}" loading="lazy" decoding="async" alt="">
+                <span class="og-tag {{ t.by }}">{{ 'Face' if t.by == 'face' else 'Pkg' }}</span>
+              </a>
+            {% endfor %}
+            {% if g.count > g.thumbs|length %}
+              <a class="og-more" href="{{ g.url }}" title="Open the group">+{{ g.count - g.thumbs|length }}</a>
+            {% endif %}
+          </div>
+        </div>
+      {% else %}
+        <p class="muted">This person is not found in any other group.</p>
+      {% endfor %}
+      {% if groups_hidden %}
+        <p class="muted">{{ groups_hidden }} more group{% if groups_hidden != 1 %}s{% endif %} not shown. Raise the match score to narrow it down.</p>
+      {% endif %}
+    </section>
+  {% endif %}
+
   {% include "_grid.html" %}
 </main>
 {% endblock %}

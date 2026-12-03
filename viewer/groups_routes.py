@@ -1,6 +1,6 @@
 """Viewer tabs for automatic groups: by look (CLIP), by face, and cross-group person + package view."""
 from urllib.parse import quote
-from flask import Blueprint, abort, current_app, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, jsonify, render_template, request, url_for
 
 from src.faces import MIN_SCORES, SAME_PERSON, distinct_faces, same_person
 from src.groups import KINDS, LEVELS
@@ -75,6 +75,38 @@ PERSON_SORTS = {
     "faces": "Faces first",
     "newest": "Newest first",
 }
+
+
+OTHER_GROUPS_MAX = 30
+OTHER_THUMBS = 6
+
+
+def _other_groups(lib, kind, skip_gid, matches, sibs):
+    """Groups (except `skip_gid`) holding this person's photos, by face match or same package."""
+    matched_face = {p: fid for p, _, fid in matches}
+    order = [p for p, _, _ in matches] + sorted(sibs)
+    rank = {p: i for i, p in enumerate(order)}
+    by_group = {}
+    for r in lib.group_members_of(kind, order):
+        p, gid = r["path"], r["group_id"]
+        # A photo with several faces sits in several face groups; keep only the matching face's group.
+        if kind == "face" and p in matched_face and r["face_id"] != matched_face[p]:
+            continue
+        if gid != skip_gid:
+            by_group.setdefault(gid, set()).add(p)
+    ranked = sorted(by_group.items(), key=lambda g: (-len(g[1]), g[0]))
+    shown = ranked[:OTHER_GROUPS_MAX]
+    thumb_paths = {gid: sorted(ps, key=rank.get)[:OTHER_THUMBS] for gid, ps in shown}
+    items = {r["path"]: file_item(r)
+             for r in lib.kept_rows(list({p for ps in thumb_paths.values() for p in ps}))}
+    groups = []
+    for gid, ps in shown:
+        thumbs = [{"rel": p, "name": items[p]["name"], "video": items[p]["type"] == "video",
+                   "by": "face" if p in matched_face else "package"}
+                  for p in thumb_paths[gid] if p in items]
+        groups.append({"id": gid, "count": len(ps), "thumbs": thumbs,
+                       "url": url_for("groups.group_page", kind=kind, gid=gid)})
+    return groups, len(ranked) - len(shown)
 
 
 @bp.route("/viewer/person")
@@ -153,6 +185,9 @@ def person_page():
             item["ml"] = (f"{item['ml']} · " if item["ml"] else "") + f"Same package ({reason})"
         files.append(item)
 
+    other_groups, groups_hidden = _other_groups(lib, from_kind or "face", from_gid if from_kind else None,
+                                                 matches, sibs)
+
     all_channels = {r["channel_id"] for r in lib.kept_rows([p for p, _, _ in entries])}
     pager_args = {
         "face": face_id, "min": min_score, "pkg": "1" if include_pkg else "0", "sort": sort_mode,
@@ -181,6 +216,9 @@ def person_page():
         sort_options=PERSON_SORTS,
         from_kind=from_kind,
         from_gid=from_gid,
+        other_groups=other_groups,
+        groups_hidden=groups_hidden,
+        group_kind=from_kind or "face",
         titles=TITLES,
         empty_text="No matching faces found. Try a lower match score.",
         tile_size=config.TILE_SIZE,

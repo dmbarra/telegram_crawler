@@ -4,22 +4,30 @@
 {% block body %}
 <header>
   <a href="/files" class="btn">← Files Manager</a>
-  <h1>To delete</h1>
+  <h1>To delete{% if mark_type %} · {{ mark_label }}{% endif %}</h1>
   <div class="stats" id="mk-stats">{{ count }} file{% if count != 1 %}s{% endif %} · {{ size_str }}</div>
 </header>
 
-<main id="main">
+<main id="main" data-type="{{ mark_type or '' }}" data-label="{{ mark_label }}">
+  <nav class="tabs mk-tabs">
+    <a href="/files/marked" class="{{ 'active' if not mark_type }}">All ({{ total }})</a>
+    {% for v in mark_views %}
+      <a href="/files/marked?type={{ v.type }}" class="{{ 'active' if mark_type == v.type }}"
+         data-type="{{ v.type }}">{{ v.label }} ({{ v.count }})</a>
+    {% endfor %}
+  </nav>
   <div class="row">
     <button class="btn danger" id="mk-delete" {% if not count %}disabled{% endif %}>
-      Delete all marked ({{ count }} file{% if count != 1 %}s{% endif %}, {{ size_str }})</button>
+      Delete all{% if mark_type %} {{ mark_label|lower }}{% endif %} ({{ count }} file{% if count != 1 %}s{% endif %}, {{ size_str }})</button>
     <button class="btn" id="mk-clear" {% if not count %}disabled{% endif %}
-            title="Take every file off this list. No file is deleted.">Clear list</button>
+            title="Take every file in this view off the list. No file is deleted.">Clear list</button>
     <span class="msg" id="mk-msg">Mark files with the trash button in the Viewer. Deleted files are never downloaded again.</span>
   </div>
   <ul class="fm-failed error" id="mk-failed"></ul>
 
   {% if not entries %}
-    <div class="empty">No files are marked to delete. Use the <a href="/viewer">Viewer</a> to mark some.</div>
+    <div class="empty">No files {% if mark_type %}of type {{ mark_label }} {% endif %}are marked to delete.
+      Use the <a href="/viewer">Viewer</a> or the rules in the <a href="/files">Files Manager</a>.</div>
   {% endif %}
 
   <div class="grid" style="--tile-size: 220px;">
@@ -39,7 +47,10 @@
             <div class="play-badge">▶</div>
           {% endif %}
           <div class="label">{{ f.channel_title }} · {{ f.size_str }}</div>
-          <button type="button" class="btn small unmark-btn" title="Keep this file (remove from delete list)">Keep</button>
+          <span class="tile-actions">
+            <button type="button" class="btn small unmark-btn" title="Keep this file (remove from delete list)">Keep</button>
+            <button type="button" class="btn small danger del-one-btn" title="Delete only this file now">Delete</button>
+          </span>
         </a>
         <div class="tile-reason">
           {% if dup %}
@@ -117,6 +128,11 @@ const fmtSize = (n) => {
   return `${(n / 1024 ** 4).toFixed(2)} TB`;
 };
 const tiles = () => [...document.querySelectorAll(".tile-wrap")];
+const main = document.getElementById("main");
+const viewType = main.dataset.type;
+const viewLabel = main.dataset.label.toLowerCase();
+const allTab = document.querySelector(".mk-tabs a:not([data-type])");
+const typeTab = viewType && document.querySelector(`.mk-tabs a[data-type="${viewType}"]`);
 const fileName = (p) => p.split("/").pop();
 
 const updateTotals = () => {
@@ -125,22 +141,42 @@ const updateTotals = () => {
   const size = fmtSize(all.reduce((s, t) => s + Number(t.dataset.bytes || 0), 0));
   const files = `${n} file${n === 1 ? "" : "s"}`;
   stats.textContent = `${files} · ${size}`;
-  btn.textContent = `Delete all marked (${files}, ${size})`;
+  btn.textContent = `Delete all${viewType ? " " + viewLabel : ""} (${files}, ${size})`;
   btn.disabled = clearBtn.disabled = n === 0;
 };
 
-async function keepFile(path) {
-  const res = await fetch("/api/rate", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, rating: null }),
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || "HTTP " + res.status);
-  }
+const updateTabs = (total) => {
+  allTab.textContent = `All (${total})`;
+  if (typeTab) typeTab.textContent = typeTab.textContent.replace(/\(\d+\)$/, `(${tiles().length})`);
+};
+
+const removeTile = (path) => {
   const wrap = tiles().find((t) => t.dataset.path === path);
   if (wrap) wrap.remove();
   updateTotals();
+};
+
+async function postJson(url, body) {
+  const resp = await fetch(url, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || "HTTP " + resp.status);
+  return data;
+}
+
+async function deleteOne(path) {
+  const data = await postJson("/api/files/delete", { paths: [path] });
+  if (data.failed.length) throw new Error(data.failed.join("; "));
+  removeTile(path);
+  updateTabs(data.marked);
+  return data;
+}
+
+async function keepFile(path) {
+  const data = await postJson("/api/rate", { path, rating: null });
+  removeTile(path);
+  updateTabs(data.marked);
 }
 
 function renderGroup() {
@@ -205,17 +241,13 @@ function openGroup(tile) {
 
 btn.addEventListener("click", async () => {
   const n = tiles().length;
-  if (!confirm(`Delete all ${n} marked file(s)?\n\nThis cannot be undone.`)) return;
+  const what = viewType ? `${viewLabel} ` : "marked ";
+  if (!confirm(`Delete all ${n} ${what}file(s)?\n\nThis cannot be undone.`)) return;
   btn.disabled = true;
   failedList.replaceChildren();
   setMsg(msg, "Deleting…");
   try {
-    const resp = await fetch("/api/files/delete", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ marked: true }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || "HTTP " + resp.status);
+    const data = await postJson("/api/files/delete", { marked: true, type: viewType || null });
     if (data.failed.length) {
       setMsg(msg, `Deleted ${data.removed} file(s), freed ${data.freed}. ${data.failed.length} could not be deleted:`, "error");
       failedList.replaceChildren(...data.failed.map((f) => {
@@ -233,15 +265,12 @@ btn.addEventListener("click", async () => {
 
 clearBtn.addEventListener("click", async () => {
   const n = tiles().length;
-  if (!confirm(`Take all ${n} file(s) off the To delete list?\n\nNo file is deleted. Marks from rules and from the Viewer are both cleared.`)) return;
+  const scope = viewType ? `Only ${viewLabel} marks are cleared.` : "Marks from rules and from the Viewer are both cleared.";
+  if (!confirm(`Take all ${n} file(s) off the To delete list?\n\nNo file is deleted. ${scope}`)) return;
   clearBtn.disabled = btn.disabled = true;
   setMsg(msg, "Clearing…");
   try {
-    const resp = await fetch("/api/files/marked/clear", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(data.error || "HTTP " + resp.status);
+    const data = await postJson("/api/files/marked/clear", { type: viewType || null });
     setMsg(msg, `Cleared ${data.cleared} file(s) from the list. No file was deleted. Reloading…`, "ok");
     setTimeout(() => location.reload(), 1500);
   } catch (err) {
@@ -250,7 +279,23 @@ clearBtn.addEventListener("click", async () => {
   }
 });
 
-document.getElementById("main").addEventListener("click", async (e) => {
+main.addEventListener("click", async (e) => {
+  const delBtn = e.target.closest(".del-one-btn");
+  if (delBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const path = delBtn.closest(".tile-wrap").dataset.path;
+    if (!confirm(`Delete ${fileName(path)}?\n\nThis cannot be undone.`)) return;
+    delBtn.disabled = true;
+    try {
+      const data = await deleteOne(path);
+      setMsg(msg, `Deleted ${fileName(path)}, freed ${data.freed}.`, "ok");
+    } catch (err) {
+      setMsg(msg, `Could not delete ${fileName(path)}: ${err.message}`, "error");
+      delBtn.disabled = false;
+    }
+    return;
+  }
   const unmarkBtn = e.target.closest(".unmark-btn");
   if (unmarkBtn) {
     e.preventDefault();

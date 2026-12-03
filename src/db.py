@@ -3,6 +3,7 @@
 One connection shared by the loop thread and web threads, guarded by a lock.
 Paths are stored relative to DOWNLOADS_DIR, as posix strings.
 """
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -136,6 +137,11 @@ KEPT = """kept AS (
 )"""
 
 RATINGS = ("good", "bad", "delete")
+MARK_TYPES = ("duplicate", "fake_play", "short_video", "manual")
+# Rule marks store JSON with a "type"; anything else (Viewer marks, plain text) counts as manual.
+MARK_TYPE_SQL = """CASE WHEN json_valid(k.reason)
+     AND json_extract(k.reason, '$.type') IN ('duplicate', 'fake_play', 'short_video')
+     THEN json_extract(k.reason, '$.type') ELSE 'manual' END"""
 ML_KINDS = "('images', 'videos')"
 
 # Everything ML knows about one path; run inside a transaction.
@@ -324,13 +330,14 @@ class Library:
                 (path, rating),
             )
 
-    def marked_files(self) -> list:
+    def marked_files(self, mark_type=None) -> list:
         """Kept files rated 'delete', with their channel title."""
         return self._all(
-            f"""WITH {KEPT}
-                SELECT k.*, COALESCE(c.title, 'Channel ' || k.channel_id) AS title
-                FROM kept k LEFT JOIN channels c ON c.id = k.channel_id
-                WHERE k.rating = 'delete' ORDER BY title, k.at DESC""")
+            f"""WITH {KEPT}, m AS (SELECT k.*, {MARK_TYPE_SQL} AS mark_type FROM kept k)
+                SELECT m.*, COALESCE(c.title, 'Channel ' || m.channel_id) AS title
+                FROM m LEFT JOIN channels c ON c.id = m.channel_id
+                WHERE m.rating = 'delete' AND (? IS NULL OR m.mark_type = ?)
+                ORDER BY title, m.at DESC""", (mark_type, mark_type))
 
     def mark_to_delete(self, items) -> None:
         pairs = []
@@ -355,8 +362,22 @@ class Library:
                         "FROM kept WHERE rating = 'delete'")
         return {"count": row["n"], "size": row["size"] or 0}
 
-    def clear_marked(self) -> int:
-        return self._run("DELETE FROM ratings WHERE rating = 'delete'")
+    def marked_counts(self) -> dict:
+        """Count and size of marked files per mark type."""
+        rows = self._all(f"""WITH {KEPT}
+            SELECT {MARK_TYPE_SQL} AS t, COUNT(*) AS n, SUM(k.size) AS size
+            FROM kept k WHERE k.rating = 'delete' GROUP BY t""")
+        out = {t: {"count": 0, "size": 0} for t in MARK_TYPES}
+        for r in rows:
+            out[r["t"]] = {"count": r["n"], "size": r["size"] or 0}
+        return out
+
+    def clear_marked(self, mark_type=None) -> int:
+        if mark_type is None:
+            return self._run("DELETE FROM ratings WHERE rating = 'delete'")
+        return self._run(
+            f"DELETE FROM ratings AS k WHERE k.rating = 'delete' AND {MARK_TYPE_SQL} = ?",
+            (mark_type,))
 
     # ─── media info ─────────────────────────────────────────────
     def unscanned(self, force: bool = False) -> list:
@@ -531,7 +552,19 @@ class Library:
             (group_id,),
         )
 
-    def package_siblings(self, matched_paths: list, max_msg_gap: int = 12, max_seconds: int = 10) -> dict:
+    def group_members_of(self, kind: str, paths) -> list:
+        """(path, group_id, face_id) rows for the given paths; face_id is NULL for look groups."""
+        if not paths:
+            return []
+        if kind == "look":
+            sql = "SELECT path, group_id, NULL AS face_id FROM look_members WHERE path IN (SELECT value FROM json_each(?))"
+        else:
+            sql = """SELECT fc.path, m.group_id, fc.id AS face_id
+                     FROM face_members m JOIN faces fc ON fc.id = m.face_id
+                     WHERE fc.path IN (SELECT value FROM json_each(?))"""
+        return self._all(sql, (json.dumps(list(paths)),))
+
+    def package_siblings(self,matched_paths: list, max_msg_gap: int = 12, max_seconds: int = 10) -> dict:
         """Find kept images/videos in the same Telegram package/post as any path in `matched_paths`.
 
         Uses: (1) Telegram grouped_id (album), (2) tight (channel_id, message_id, msg_date) burst,
