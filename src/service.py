@@ -5,13 +5,19 @@ the loop thread. Only one download job runs at a time.
 """
 import asyncio
 import atexit
+import shutil
 import sys
 import threading
 import time
 
 from telethon import TelegramClient
+from telethon.tl.functions.channels import LeaveChannelRequest
+from telethon.tl.functions.messages import DeleteChatUserRequest, DeleteHistoryRequest
+from telethon.tl.types import (
+    Channel, ChannelForbidden, Chat, ChatForbidden, InputUserSelf, PeerChannel, PeerChat,
+)
 
-from src.config import API_ID, API_HASH, DATA_DIR, DB_PATH, DOWNLOADS_DIR, SESSION_PATH, validate
+from src.config import API_ID, API_HASH, DATA_DIR, DB_PATH, DOWNLOADS_DIR, SESSION_PATH, THUMB_CACHE_DIR, validate
 from src.db import Library
 from src.dedup import find_duplicates
 from src.discover import Discovery
@@ -21,6 +27,17 @@ from src.ml import Analyzer, ServiceDown, health
 from src.fake_play import FakePlayFinder
 from src.progress import Progress
 from src.runner import MEDIA_LABELS, build_filter, fetch_channels, normalize_entity, run_job
+from src.utils import describe_error, thumb_cache_path
+
+_ALREADY_LEFT_CODES = {
+    "USER_NOT_PARTICIPANT",
+    "CHANNEL_PRIVATE",
+    "CHANNEL_INVALID",
+    "CHAT_ID_INVALID",
+    "PEER_ID_INVALID",
+    "CHAT_FORBIDDEN",
+    "CHANNEL_PUBLIC_GROUP_NA",
+}
 
 
 class TelegramService:
@@ -204,48 +221,211 @@ class TelegramService:
             self._on_job_done()
         return {"removed": removed, "freed": freed}, None
 
+    @staticmethod
+    def _remove_thumb(rel: str, path) -> None:
+        try:
+            thumb_cache_path(THUMB_CACHE_DIR, rel, path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _unlink_file(self, root, rel: str):
+        """Delete one file under `root` and its cached thumbnail.
+        Returns (existed_on_disk, freed_bytes, error_or_None)."""
+        path = DOWNLOADS_DIR / rel
+        try:
+            path.resolve().relative_to(root)
+        except (ValueError, OSError):
+            return False, 0, f"{rel}: outside the downloads folder"
+        try:
+            if path.is_file():
+                size = path.stat().st_size
+                self._remove_thumb(rel, path)
+                path.unlink()
+                return True, size, None
+            path.unlink(missing_ok=True)
+            return False, 0, None
+        except OSError as e:
+            return False, 0, f"{rel}: {e}"
+
+    async def _resolve_entity_for_leave(self, channel_id: int):
+        """Return (channel_dict_or_None, entity_or_None) for leaving on Telegram."""
+        ch = next((c for c in self.channels if c["id"] == channel_id), None)
+        if ch is not None:
+            return ch, ch["entity"]
+        info = self.library.channel_info(channel_id)
+        candidates = [PeerChannel(channel_id), PeerChat(channel_id)]
+        if info:
+            for key in ("username", "ident"):
+                if info[key]:
+                    candidates.append(info[key])
+        for target in candidates:
+            try:
+                entity = await self._client.get_entity(target)
+                if hasattr(entity, "title"):
+                    return None, entity
+            except ValueError:
+                continue
+            except Exception as e:
+                if getattr(e, "message", None) in _ALREADY_LEFT_CODES:
+                    continue
+                raise
+        return None, None
+
+    async def _leave_entity(self, entity) -> None:
+        """Quit a Telegram channel, supergroup, or basic group."""
+        if isinstance(entity, (ChannelForbidden, ChatForbidden)):
+            return
+        if isinstance(entity, Channel):
+            await self._client(LeaveChannelRequest(entity))
+            return
+        if isinstance(entity, Chat):
+            await self._client(DeleteChatUserRequest(chat_id=entity.id, user_id=InputUserSelf()))
+            try:
+                await self._client(DeleteHistoryRequest(peer=entity, max_id=0, just_clear=False, revoke=False))
+            except Exception:
+                pass
+            return
+        await self._client.delete_dialog(entity)
+
+    async def _leave_channels(self, channel_ids):
+        """Leave the given channels/groups on Telegram and drop them from in-memory lists.
+        Returns (succeeded_ids, left_count, failed_messages).
+        """
+        succeeded, failed = [], []
+        left_count = 0
+        for cid in channel_ids:
+            cached = next((c for c in self.channels if c["id"] == cid), None)
+            try:
+                ch, entity = await self._resolve_entity_for_leave(cid)
+                if entity is not None and (ch is None or ch["member"]):
+                    await self._leave_entity(entity)
+                    left_count += 1
+                succeeded.append(cid)
+            except Exception as e:
+                if getattr(e, "message", None) in _ALREADY_LEFT_CODES:
+                    succeeded.append(cid)
+                else:
+                    label = cached["title"] if cached else f"Channel {cid}"
+                    failed.append(f"{label}: could not leave on Telegram ({describe_error(e)})")
+
+        if succeeded:
+            drop = set(succeeded)
+            dropped_idents = {c["extra"] for c in self.channels if c["id"] in drop and c["extra"]}
+            for cid in succeeded:
+                info = self.library.channel_info(cid)
+                if info and info["ident"]:
+                    dropped_idents.add(info["ident"])
+            self.channels = [c for c in self.channels if c["id"] not in drop]
+            if dropped_idents:
+                self.failed_extras = [f for f in self.failed_extras if f["ident"] not in dropped_idents]
+            for cid in succeeded:
+                self.discovery._entities.pop(cid, None)
+
+        return succeeded, left_count, failed
+
+    def _delete_channel_folder(self, root, cid: int) -> tuple[int, int, str | None]:
+        """Remove DOWNLOADS_DIR/<cid> and any remaining files/thumbnails inside it."""
+        channel_dir = DOWNLOADS_DIR / str(cid)
+        try:
+            resolved = channel_dir.resolve()
+            resolved.relative_to(root)
+        except (ValueError, OSError):
+            return 0, 0, f"Channel {cid}: folder is outside the downloads directory"
+        if resolved == root or not resolved.exists():
+            return 0, 0, None
+        extra_removed = extra_freed = 0
+        if resolved.is_dir():
+            for item in resolved.rglob("*"):
+                if item.is_file():
+                    rel = item.relative_to(root).as_posix()
+                    self._remove_thumb(rel, item)
+                    try:
+                        extra_freed += item.stat().st_size
+                        extra_removed += 1
+                    except OSError:
+                        pass
+            try:
+                shutil.rmtree(resolved)
+            except OSError as e:
+                return extra_removed, extra_freed, f"Channel {cid}: {e}"
+        return extra_removed, extra_freed, None
+
     def delete_files(self, paths=(), channel_ids=()):
-        """Delete files the library knows (by path, or every file of the given channels).
-        The records are kept as deleted, so the files are not downloaded again.
+        """Delete individual files (marked deleted so they are not re-downloaded),
+        or delete whole channels (files + folder + thumbnails + all DB records + leave on Telegram).
         Returns (summary dict, None) or (None, error message)."""
         root = DOWNLOADS_DIR.resolve()
+        unique_channels = list(dict.fromkeys(channel_ids))
         with self._lock:
             if self.progress.running:
                 return None, "Wait until the download finishes"
-            wanted = set(paths) | set(self.library.channel_paths(channel_ids) if channel_ids else [])
-            known = self.library.known_paths(wanted)
-            removed = freed = 0
+            if unique_channels and (self.status != "ready" or not self._client):
+                return None, "Telegram is not connected — connect first to leave groups/channels"
+
+            removed = freed = left_count = channels_deleted = 0
             gone, failed = [], []
-            for rel in sorted(wanted):
-                if rel not in known:
-                    failed.append(f"{rel}: not in the database")
-                    continue
-                path = DOWNLOADS_DIR / rel
+
+            if paths:
+                known = self.library.known_paths(set(paths))
+                for rel in sorted(set(paths)):
+                    if rel not in known:
+                        failed.append(f"{rel}: not in the database")
+                        continue
+                    existed, size, err = self._unlink_file(root, rel)
+                    if err:
+                        failed.append(err)
+                        continue
+                    gone.append(rel)
+                    if existed:
+                        removed += 1
+                        freed += size
+                    for parent in (DOWNLOADS_DIR / rel).parents:
+                        if parent.resolve() == root:
+                            break
+                        try:
+                            parent.rmdir()
+                        except OSError:
+                            break
+                if gone:
+                    self.library.mark_deleted(gone)
+
+            if unique_channels:
+                for cid in unique_channels:
+                    self.analyzer.stop_channel(cid)
                 try:
-                    path.resolve().relative_to(root)
-                except (ValueError, OSError):
-                    failed.append(f"{rel}: outside the downloads folder")
-                    continue
-                try:
-                    size = path.stat().st_size if path.is_file() else 0
-                    path.unlink(missing_ok=True)
-                except OSError as e:
-                    failed.append(f"{rel}: {e}")
-                    continue
-                gone.append(rel)
-                removed += 1
-                freed += size
-                for parent in path.parents:
-                    if parent.resolve() == root:
-                        break
-                    try:
-                        parent.rmdir()
-                    except OSError:
-                        break
-            self.library.mark_deleted(gone)
+                    succeeded, left_count, leave_failed = self._submit(
+                        self._leave_channels(unique_channels)
+                    ).result(timeout=60)
+                except Exception as e:
+                    return None, f"Failed while leaving on Telegram: {e}"
+                failed.extend(leave_failed)
+
+                for cid in succeeded:
+                    for rel in self.library.all_channel_paths(cid):
+                        existed, size, err = self._unlink_file(root, rel)
+                        if err:
+                            failed.append(err)
+                        elif existed:
+                            removed += 1
+                            freed += size
+                    extra_n, extra_bytes, dir_err = self._delete_channel_folder(root, cid)
+                    removed += extra_n
+                    freed += extra_bytes
+                    if dir_err:
+                        failed.append(dir_err)
+                        continue
+                    self.library.delete_channel(cid)
+                    channels_deleted += 1
+
         if self._on_job_done:
             self._on_job_done()
-        return {"removed": removed, "freed": freed, "failed": failed}, None
+        return {
+            "removed": removed,
+            "freed": freed,
+            "left": left_count,
+            "channels_deleted": channels_deleted,
+            "failed": failed,
+        }, None
 
     def scan_and_analyze(self, force: bool = False, log=None):
         """Media info scan, then ML on every channel. Returns an error message, or None if started."""

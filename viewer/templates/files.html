@@ -21,7 +21,9 @@
 
   <div class="row">
     <button class="btn danger" id="fm-delete" disabled>Delete selected</button>
-    <span class="msg" id="fm-msg">Deleted files are remembered and never downloaded again.</span>
+    <span class="msg" id="fm-msg">
+      {% if channel %}Deleted files are remembered and never downloaded again.{% else %}Deleting a channel removes all its files, database records, and leaves it on Telegram.{% endif %}
+    </span>
   </div>
   <ul class="fm-failed error" id="fm-failed"></ul>
 
@@ -95,7 +97,7 @@
       <div class="empty">No files in the database yet.</div>
     {% else %}
       <p class="muted">{{ channels|length }} channel{% if channels|length != 1 %}s{% endif %} · {{ total_str }}.
-        Ticking a channel deletes all its files.</p>
+        Ticking a channel deletes its files and folder, wipes it from the database, and leaves the group/channel on Telegram.</p>
       <table class="fm">
         <thead><tr><th><input type="checkbox" id="fm-all" title="Select all"></th>
           <th>Channel</th><th class="num">Files</th><th class="num">Size</th><th>Last file</th></tr></thead>
@@ -404,7 +406,9 @@ btn.addEventListener("click", async () => {
   const channels = sel.filter((cb) => cb.dataset.channel).map((cb) => Number(cb.dataset.channel));
   const paths = sel.filter((cb) => cb.dataset.path).map((cb) => cb.dataset.path);
   const names = sel.map((cb) => cb.dataset.label);
-  const what = channels.length ? `ALL files of ${channels.length} channel(s):\n` : `${paths.length} file(s):\n`;
+  const what = channels.length
+    ? `${channels.length} channel(s) (files, folder, database records, and LEAVE on Telegram):\n`
+    : `${paths.length} file(s):\n`;
   if (!confirm(`Delete ${what}${names.slice(0, 10).join("\n")}${names.length > 10 ? "\n…" : ""}\n\nThis cannot be undone.`)) return;
   btn.disabled = true;
   failedList.replaceChildren();
@@ -415,14 +419,17 @@ btn.addEventListener("click", async () => {
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.error || "HTTP " + resp.status);
+    const channelSummary = data.channels_deleted
+      ? `, removed ${data.channels_deleted} channel(s) (left ${data.left} on Telegram)`
+      : "";
     if (data.failed.length) {
-      msg.textContent = `Deleted ${data.removed} file(s), freed ${data.freed}. ${data.failed.length} could not be deleted:`;
+      msg.textContent = `Deleted ${data.removed} file(s), freed ${data.freed}${channelSummary}. ${data.failed.length} error(s):`;
       msg.className = "msg error";
       failedList.replaceChildren(...data.failed.map((f) => {
         const li = document.createElement("li"); li.textContent = f; return li;
       }));
     } else {
-      msg.textContent = `Done: deleted ${data.removed} file(s), freed ${data.freed}. Reloading…`;
+      msg.textContent = `Done: deleted ${data.removed} file(s), freed ${data.freed}${channelSummary}. Reloading…`;
       msg.className = "msg ok";
       setTimeout(() => location.reload(), 1500);
     }

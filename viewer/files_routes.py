@@ -269,7 +269,7 @@ def delete_files():
     channels = body.get("channels") or []
     if not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths):
         abort(400)
-    if not isinstance(channels, list) or not all(isinstance(c, int) for c in channels):
+    if not isinstance(channels, list) or not all(isinstance(c, int) and not isinstance(c, bool) for c in channels):
         abort(400)
     if not paths and not channels:
         abort(400)
@@ -277,4 +277,5 @@ def delete_files():
     if err:
         return jsonify(error=err), 409
     return jsonify(removed=summary["removed"], freed=fmt_size(summary["freed"]),
+                   left=summary["left"], channels_deleted=summary["channels_deleted"],
                    failed=summary["failed"], marked=_library().marked_summary()["count"])

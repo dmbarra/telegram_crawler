@@ -311,6 +311,48 @@ class Library:
             f"""SELECT DISTINCT path FROM files
                 WHERE status = 'downloaded' AND channel_id IN ({marks})""", list(channel_ids))]
 
+    def all_channel_paths(self, channel_id: int) -> list:
+        """All tracked paths (downloaded or deleted) for a channel."""
+        return [r["path"] for r in self._all(
+            "SELECT DISTINCT path FROM files WHERE channel_id = ?", (channel_id,))]
+
+    def channel_info(self, channel_id: int):
+        """Return the channels row (title, username, ident) for `channel_id`, or None."""
+        return self._one("SELECT id, title, username, ident FROM channels WHERE id = ?", (channel_id,))
+
+    def delete_channel(self, channel_id: int) -> None:
+        """Remove all database records and references for a channel."""
+        prefix = f"{channel_id}/%"
+        with self._lock, self._conn:
+            paths = [r["path"] for r in self._conn.execute(
+                "SELECT DISTINCT path FROM files WHERE channel_id = ?", (channel_id,)).fetchall()]
+            for p in paths:
+                self._conn.execute("DELETE FROM ratings WHERE path = ?", (p,))
+                self._conn.execute("DELETE FROM media_info WHERE path = ?", (p,))
+                for sql in FORGET_ML:
+                    self._conn.execute(sql, (p,))
+            # Clean any leftover path-keyed rows under <channel_id>/ even if files row was missing.
+            self._conn.execute("DELETE FROM ratings WHERE path LIKE ?", (prefix,))
+            self._conn.execute("DELETE FROM media_info WHERE path LIKE ?", (prefix,))
+            self._conn.execute(
+                "DELETE FROM face_members WHERE face_id IN (SELECT id FROM faces WHERE path LIKE ?)",
+                (prefix,),
+            )
+            self._conn.execute("DELETE FROM faces WHERE path LIKE ?", (prefix,))
+            self._conn.execute("DELETE FROM look_members WHERE path LIKE ?", (prefix,))
+            self._conn.execute("DELETE FROM ml_results WHERE path LIKE ?", (prefix,))
+            # Drop automatic groups that no longer have any members.
+            self._conn.execute(
+                "DELETE FROM ml_groups WHERE kind = 'look' AND id NOT IN (SELECT DISTINCT group_id FROM look_members)"
+            )
+            self._conn.execute(
+                "DELETE FROM ml_groups WHERE kind = 'face' AND id NOT IN (SELECT DISTINCT group_id FROM face_members)"
+            )
+            self._conn.execute("DELETE FROM files WHERE channel_id = ?", (channel_id,))
+            self._conn.execute("DELETE FROM study_sources WHERE channel_id = ?", (channel_id,))
+            self._conn.execute("DELETE FROM channel_events WHERE channel_id = ?", (channel_id,))
+            self._conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
+
     def known_paths(self, paths) -> set:
         known = set()
         for p in paths:

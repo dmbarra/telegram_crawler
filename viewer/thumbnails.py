@@ -5,13 +5,13 @@ On first request for a video, extract a frame → save as JPEG in .thumb_cache/
 Concurrent requests for the same file block on a per-file lock; only 3 ffmpeg
 processes run at once to keep CPU sane.
 """
-import hashlib
 import os
 import shutil
 import subprocess
 import threading
 from pathlib import Path
 
+from src.utils import thumb_cache_path
 from viewer.config import THUMB_CACHE_DIR, FFMPEG_BIN
 
 FFMPEG_AVAILABLE = shutil.which(FFMPEG_BIN) is not None
@@ -22,10 +22,7 @@ _file_locks_mutex = threading.Lock()
 
 
 def _thumb_path(rel: str, src: Path) -> Path:
-    st = src.stat()
-    key = f"{rel}|{st.st_mtime_ns}|{st.st_size}"
-    h = hashlib.sha1(key.encode()).hexdigest()[:16]
-    return THUMB_CACHE_DIR / f"{h}.jpg"
+    return thumb_cache_path(THUMB_CACHE_DIR, rel, src)
 
 
 def _file_lock(rel: str) -> threading.Lock:

@@ -1,4 +1,5 @@
 """Small helpers — no globals."""
+import hashlib
 import os
 import re
 import mimetypes
@@ -138,3 +139,11 @@ def media_rel_path(channel_id: int, message, ext: str) -> str:
     """<channel_id>/<type>/<date>_<message_id><ext> — no titles or captions, so nothing leaks."""
     date = message.date.strftime("%Y-%m-%d") if message.date else "0000-00-00"
     return f"{channel_id}/{media_folder(message)}/{date}_{message.id}{ext}"
+
+
+def thumb_cache_path(thumb_dir: Path, rel: str, src: Path) -> Path:
+    """Deterministic thumbnail cache path matching viewer.thumbnails."""
+    st = src.stat()
+    key = f"{rel}|{st.st_mtime_ns}|{st.st_size}"
+    h = hashlib.sha1(key.encode()).hexdigest()[:16]
+    return thumb_dir / f"{h}.jpg"

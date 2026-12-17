@@ -15,7 +15,7 @@ Open the home page. Each card is one page:
 - **Duplicates** — finds exact copies (same SHA-256) inside a channel. Keeps the oldest, deletes the copies you tick.
 - **Discover** — find new groups by keyword and join them. Safe limits: max joins per day and a wait between joins.
 - **Files Manager** — channels and files from the database, with sizes and free disk space.
-  Delete files or whole channels. Deleted files are remembered, so they are **not** downloaded again.
+  Delete individual files (remembered so they are **not** downloaded again) or whole channels (removes files, database records, and leaves the group/channel on Telegram).
   The **To delete** page lists every file rated To delete and removes them all with one button.
 - **Login** — optional HTTP Basic Auth for the whole site (`VIEWER_USER` + `VIEWER_PASS`).
 
