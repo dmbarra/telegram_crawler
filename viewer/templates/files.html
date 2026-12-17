@@ -47,6 +47,11 @@
       <div class="row">
         <span class="msg" id="scan-msg">Reads size, length and a picture hash with ffprobe.</span>
       </div>
+      <div class="row">
+        <button class="btn" id="conv-start">Convert incompatible videos</button>
+        <button class="btn" id="conv-stop" disabled>Stop</button>
+        <span class="msg" id="conv-msg">Converts non-H.264/non-MP4 videos to browser-safe MP4 and queues originals in To delete → Converted.</span>
+      </div>
       <h2>Rules</h2>
       <div class="row">
         <span>To delete list: <b id="mk-count">{{ marked }}</b> file(s)</span>
@@ -239,6 +244,62 @@ if (scanBtn) {
     }
   });
   showScan();
+
+  const convBtn = document.getElementById("conv-start");
+  const convStop = document.getElementById("conv-stop");
+  const convMsg = document.getElementById("conv-msg");
+  let convWasRunning = false;
+  const showConvert = async () => {
+    try {
+      const c = await (await fetch("/api/convert/status")).json();
+      convBtn.disabled = c.running || !c.ffmpeg_available;
+      convStop.disabled = !c.running;
+      if (!c.ffmpeg_available) {
+        setMsg(convMsg, "ffmpeg / ffprobe not found on this system.", "error");
+        return;
+      }
+      if (c.running) {
+        convWasRunning = true;
+        setMsg(convMsg, `Checking & converting videos… ${c.done} of ${c.total} · ${c.converted} converted · ${c.skipped} already OK · ${c.errors} error(s)`);
+        setTimeout(showConvert, 1500);
+        return;
+      }
+      if (convWasRunning) {
+        convWasRunning = false;
+        let text = `Done! ${c.converted} video(s) converted (originals in To delete → Converted), ${c.skipped} already compatible, ${c.errors} error(s).`;
+        if (c.result === "stopped") text = `Stopped after ${c.done} of ${c.total}. ` + text;
+        if (c.message) text += ` Last error: ${c.message}`;
+        setMsg(convMsg, text, c.errors ? "error" : "ok");
+        updateMarked(c.marked);
+      }
+    } catch (err) {
+      setMsg(convMsg, "Could not read conversion status: " + err.message, "error");
+    }
+  };
+  convBtn.addEventListener("click", async () => {
+    const force = scanForce ? scanForce.checked : false;
+    if (force && !confirm("Re-check ALL videos (including ones already marked compatible)?\n\nAlready-converted outputs and originals already in To delete are still skipped.")) return;
+    convBtn.disabled = true;
+    try {
+      const d = await post("/api/convert/start", { force });
+      setMsg(convMsg, `Checking ${d.total} video(s)…`, "ok");
+      showConvert();
+    } catch (err) {
+      setMsg(convMsg, err.message, err.message.includes("Nothing to convert") ? "ok" : "error");
+      convBtn.disabled = false;
+    }
+  });
+  convStop.addEventListener("click", async () => {
+    convStop.disabled = true;
+    try {
+      await post("/api/convert/stop", {});
+      setMsg(convMsg, "Stopping video conversion…");
+    } catch (err) {
+      setMsg(convMsg, "Could not stop conversion: " + err.message, "error");
+      convStop.disabled = false;
+    }
+  });
+  showConvert();
 
   const mkCount = document.getElementById("mk-count");
   const mkLink = document.getElementById("mk-link");

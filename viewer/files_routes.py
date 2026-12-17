@@ -22,7 +22,7 @@ def _library():
 
 
 MARK_LABELS = {"duplicate": "Duplicates", "fake_play": "Fake play",
-               "short_video": "Short videos", "manual": "Manual"}
+               "short_video": "Short videos", "converted": "Converted", "manual": "Manual"}
 
 
 def _mark_type_arg(value):
@@ -122,12 +122,39 @@ def scan_start():
 def ml_start_all():
     body = _json_body()
     tg = current_app.extensions["telegram"]
-    if tg.scanner.running:
-        return jsonify(error="Wait until the media info scan finishes"), 409
+    if tg.scanner.running or tg.converter.running:
+        return jsonify(error="Wait until the conversion or media info scan finishes"), 409
     err = tg.analyzer.start(force=bool(body.get("force")), require_study=False)
     if err:
         return jsonify(error=err), 409
     return jsonify(ok=True, total=tg.analyzer.total)
+
+
+@bp.get("/api/convert/status")
+def convert_status():
+    tg = current_app.extensions["telegram"]
+    return jsonify({**tg.converter.snapshot(), "marked": tg.library.marked_summary()["count"]})
+
+
+@bp.post("/api/convert/start")
+def convert_start():
+    body = _json_body()
+    tg = current_app.extensions["telegram"]
+    if tg.progress.running:
+        return jsonify(error="Wait until the download finishes"), 409
+    if tg.scanner.running or tg.analyzer.running:
+        return jsonify(error="Wait until the scan or ML analysis finishes"), 409
+    err = tg.converter.start(force=bool(body.get("force")))
+    if err:
+        return jsonify(error=err), 409
+    return jsonify(ok=True, total=tg.converter.total)
+
+
+@bp.post("/api/convert/stop")
+def convert_stop():
+    _json_body()
+    current_app.extensions["telegram"].converter.stop()
+    return jsonify(ok=True)
 
 
 @bp.post("/api/rules/short-videos")

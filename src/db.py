@@ -137,10 +137,10 @@ KEPT = """kept AS (
 )"""
 
 RATINGS = ("good", "bad", "delete")
-MARK_TYPES = ("duplicate", "fake_play", "short_video", "manual")
+MARK_TYPES = ("duplicate", "fake_play", "short_video", "converted", "manual")
 # Rule marks store JSON with a "type"; anything else (Viewer marks, plain text) counts as manual.
 MARK_TYPE_SQL = """CASE WHEN json_valid(k.reason)
-     AND json_extract(k.reason, '$.type') IN ('duplicate', 'fake_play', 'short_video')
+     AND json_extract(k.reason, '$.type') IN ('duplicate', 'fake_play', 'short_video', 'converted')
      THEN json_extract(k.reason, '$.type') ELSE 'manual' END"""
 ML_KINDS = "('images', 'videos')"
 
@@ -186,6 +186,11 @@ class Library:
             self._conn.execute("ALTER TABLE files ADD COLUMN grouped_id INTEGER")
         except sqlite3.OperationalError:
             pass
+        for col in ("pix_fmt TEXT", "audio_codec TEXT", "container TEXT"):
+            try:
+                self._conn.execute(f"ALTER TABLE media_info ADD COLUMN {col}")
+            except sqlite3.OperationalError:
+                pass
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_files_channel_msg ON files(channel_id, message_id)")
 
     def _all(self, sql, args=()):
@@ -428,13 +433,88 @@ class Library:
             where += " AND NOT EXISTS (SELECT 1 FROM media_info m WHERE m.path = k.path)"
         return self._all(f"""WITH {KEPT} SELECT k.path, k.kind FROM kept k WHERE {where}""")
 
-    def save_media_info(self, path, width, height, duration, has_audio, codec, phash, error) -> None:
+    def save_media_info(self, path, width, height, duration, has_audio, codec, phash, error,
+                        pix_fmt=None, audio_codec=None, container=None) -> None:
         self._run(
             """INSERT OR REPLACE INTO media_info
-                   (path, width, height, duration, has_audio, codec, phash, error)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (path, width, height, duration, has_audio, codec, phash, error),
+                   (path, width, height, duration, has_audio, codec, pix_fmt, audio_codec, container, phash, error)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (path, width, height, duration, has_audio, codec, pix_fmt, audio_codec, container, phash, error),
         )
+
+    def videos_to_check(self, force: bool = False) -> list:
+        """Kept videos that need browser-compatibility probing or conversion."""
+        compat_sql = (
+            "m.path IS NOT NULL AND m.error IS NULL "
+            "AND m.codec = 'h264' AND m.pix_fmt IN ('yuv420p', 'yuvj420p') "
+            "AND (m.audio_codec IS NULL OR m.audio_codec IN ('aac', 'mp3')) "
+            "AND m.container = 'mp4' AND (LOWER(f.path) LIKE '%.mp4' OR LOWER(f.path) LIKE '%.m4v')"
+        )
+        where = "" if force else f"AND NOT ({compat_sql})"
+        return self._all(
+            f"""SELECT f.path, MIN(f.media_key) AS media_key, MIN(f.channel_id) AS channel_id,
+                       MIN(f.message_id) AS message_id, MAX(f.grouped_id) AS grouped_id,
+                       MAX(f.size) AS size, MAX(f.caption) AS caption, MAX(f.msg_date) AS msg_date
+                FROM files f
+                LEFT JOIN media_info m ON m.path = f.path
+                WHERE f.status = 'downloaded' AND f.kind = 'videos' AND f.channel_id IS NOT NULL
+                  AND f.media_key NOT LIKE 'converted:%'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM files f2
+                      WHERE f2.media_key = 'converted:' || f.media_key AND f2.status = 'downloaded'
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ratings r
+                      WHERE r.path = f.path AND r.rating = 'delete'
+                        AND json_valid(r.reason) AND json_extract(r.reason, '$.type') = 'converted'
+                  )
+                  {where}
+                GROUP BY f.path
+                ORDER BY MIN(f.downloaded_at) DESC"""
+        )
+
+    def save_converted_video(self, orig_path: str, new_path: str, new_size: int,
+                             new_sha256: str, info: dict, reason_json: str) -> bool:
+        """Register the verified converted MP4 and queue the original to To delete (converted)."""
+        with self._lock, self._conn:
+            orig = self._conn.execute(
+                """SELECT media_key, channel_id, message_id, grouped_id, caption, msg_date
+                   FROM files WHERE path = ? AND status = 'downloaded'
+                   ORDER BY CASE WHEN media_key LIKE 'converted:%' THEN 1 ELSE 0 END LIMIT 1""",
+                (orig_path,),
+            ).fetchone()
+            if not orig:
+                return False
+            conv_key = f"converted:{orig['media_key']}"
+            self._conn.execute(
+                """INSERT INTO files (media_key, channel_id, message_id, grouped_id, path, kind, mime, size,
+                                      sha256, caption, msg_date)
+                   VALUES (?, ?, ?, ?, ?, 'videos', 'video/mp4', ?, ?, ?, ?)
+                   ON CONFLICT (media_key) DO UPDATE SET
+                       channel_id = excluded.channel_id, message_id = excluded.message_id,
+                       grouped_id = COALESCE(excluded.grouped_id, files.grouped_id),
+                       path = excluded.path, kind = 'videos', mime = 'video/mp4',
+                       size = excluded.size, sha256 = excluded.sha256, caption = excluded.caption,
+                       msg_date = excluded.msg_date, status = 'downloaded',
+                       downloaded_at = datetime('now'), deleted_at = NULL""",
+                (conv_key, orig["channel_id"], orig["message_id"], orig["grouped_id"],
+                 new_path, new_size, new_sha256, orig["caption"], orig["msg_date"]),
+            )
+            self._conn.execute(
+                """INSERT OR REPLACE INTO media_info
+                       (path, width, height, duration, has_audio, codec, pix_fmt, audio_codec, container, phash, error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)""",
+                (new_path, info.get("width"), info.get("height"), info.get("duration"),
+                 info.get("has_audio"), info.get("codec"), info.get("pix_fmt"),
+                 info.get("audio_codec"), info.get("container")),
+            )
+            self._conn.execute(
+                """INSERT INTO ratings (path, rating, reason) VALUES (?, 'delete', ?)
+                   ON CONFLICT (path) DO UPDATE SET rating = 'delete',
+                       reason = excluded.reason, rated_at = datetime('now')""",
+                (orig_path, reason_json),
+            )
+            return True
 
     def media_info_summary(self) -> dict:
         row = self._one(
@@ -494,7 +574,11 @@ class Library:
 
     def ml_todo(self, channel_id: int | None, model: str, force: bool = False, require_study: bool = True) -> list:
         """Images and videos to analyze with this model."""
-        clauses = [f"k.kind IN {ML_KINDS}"]
+        clauses = [
+            f"k.kind IN {ML_KINDS}",
+            """NOT EXISTS (SELECT 1 FROM ratings r2 WHERE r2.path = k.path AND r2.rating = 'delete'
+                           AND json_valid(r2.reason) AND json_extract(r2.reason, '$.type') = 'converted')""",
+        ]
         params = []
         if channel_id is not None:
             clauses.append("k.channel_id = ?")

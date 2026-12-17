@@ -23,14 +23,28 @@ def probe(path) -> dict:
     ).stdout
     data = json.loads(out or b"{}")
     streams = data.get("streams", [])
-    video = next((s for s in streams if s.get("codec_type") == "video"), {})
-    duration = data.get("format", {}).get("duration")
+    fmt = data.get("format", {})
+    video = next(
+        (s for s in streams
+         if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")),
+        next((s for s in streams if s.get("codec_type") == "video"), {}),
+    )
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    duration = fmt.get("duration")
+    raw_fmt = fmt.get("format_name") or ""
+    fmt_parts = [p.strip() for p in raw_fmt.split(",") if p.strip()]
+    container = "mp4" if "mp4" in fmt_parts else (fmt_parts[0] if fmt_parts else None)
     return {
         "width": video.get("width"),
         "height": video.get("height"),
         "duration": float(duration) if duration not in (None, "N/A") else None,
-        "has_audio": int(any(s.get("codec_type") == "audio" for s in streams)),
+        "has_audio": int(audio is not None),
         "codec": video.get("codec_name") or next((s.get("codec_name") for s in streams), None),
+        "pix_fmt": video.get("pix_fmt"),
+        "audio_codec": audio.get("codec_name") if audio else None,
+        "container": container,
+        "video_index": video.get("index"),
+        "audio_index": audio.get("index") if audio else None,
     }
 
 
@@ -101,9 +115,12 @@ class Scanner:
         if not path.is_file():
             return False
         info = {"width": None, "height": None, "duration": None, "has_audio": None,
-                "codec": None, "phash": None, "error": None}
+                "codec": None, "pix_fmt": None, "audio_codec": None, "container": None,
+                "phash": None, "error": None}
         try:
-            info.update(probe(path))
+            probed = probe(path)
+            for k in ("width", "height", "duration", "has_audio", "codec", "pix_fmt", "audio_codec", "container"):
+                info[k] = probed.get(k)
             if row["kind"] == "images":
                 info["phash"] = dhash(path)
         except (subprocess.SubprocessError, OSError, ValueError) as e:

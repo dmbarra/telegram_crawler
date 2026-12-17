@@ -65,6 +65,14 @@
             <span class="reason-badge fake-play" title="Image has a fake video play icon overlay (score {{ f.reason.score or '?' }})">
               ▶ Fake play
             </span>
+          {% elif f.reason and f.reason.type == 'converted' %}
+            <span class="reason-badge converted" title="{{ f.reason.from_codec }} → {{ f.reason.to_codec }}">
+              Converted: {{ f.reason.from_codec }} → {{ f.reason.to_codec }}
+            </span>
+            {% if f.reason.converted_path %}
+              <a href="/media?p={{ f.reason.converted_path|urlencode }}" target="_blank" rel="noopener"
+                 class="btn small" title="Play the converted H.264 MP4 copy to verify before deleting the original">Play MP4 ↗</a>
+            {% endif %}
           {% elif f.type == 'video' and f.duration %}
             <span class="reason-badge short">Video: {{ f.duration|round(1) }}s</span>
           {% else %}

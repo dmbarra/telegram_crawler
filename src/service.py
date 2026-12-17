@@ -18,6 +18,7 @@ from telethon.tl.types import (
 )
 
 from src.config import API_ID, API_HASH, DATA_DIR, DB_PATH, DOWNLOADS_DIR, SESSION_PATH, THUMB_CACHE_DIR, validate
+from src.converter import VideoConverter
 from src.db import Library
 from src.dedup import find_duplicates
 from src.discover import Discovery
@@ -50,6 +51,7 @@ class TelegramService:
         self.failed_extras = []
         self.library = Library(DB_PATH)
         self.discovery = Discovery(self)
+        self.converter = VideoConverter(self.library)
         self.scanner = Scanner(self.library)
         self.analyzer = Analyzer(self.library)
         self.grouper = Grouper(self.library)
@@ -359,6 +361,8 @@ class TelegramService:
         with self._lock:
             if self.progress.running:
                 return None, "Wait until the download finishes"
+            if self.converter.running:
+                return None, "Wait until video conversion finishes"
             if unique_channels and (self.status != "ready" or not self._client):
                 return None, "Telegram is not connected — connect first to leave groups/channels"
 
@@ -429,8 +433,8 @@ class TelegramService:
 
     def scan_and_analyze(self, force: bool = False, log=None):
         """Media info scan, then ML on every channel. Returns an error message, or None if started."""
-        if self.scanner.running or self.analyzer.running:
-            return "A scan or ML analysis is already running"
+        if self.converter.running or self.scanner.running or self.analyzer.running:
+            return "A conversion, scan or ML analysis is already running"
         try:
             health()
         except ServiceDown as e:
@@ -471,10 +475,27 @@ class TelegramService:
             if self._on_job_done:
                 self._on_job_done()
             if p.downloaded:
-                threading.Thread(target=self._auto_ml, daemon=True, name="auto-ml").start()
+                threading.Thread(target=self._auto_post_download, daemon=True, name="auto-post").start()
 
-    def _auto_ml(self):
+    def _auto_post_download(self):
         p = self.progress
+        err = self.converter.start(on_done=lambda: self._auto_ml(log_convert=True))
+        if err is None:
+            p.log("Auto convert: checking downloaded videos for browser compatibility. Progress is on the Files page.", "ok")
+            return
+        if "Nothing to convert" not in err:
+            p.log(f"Auto convert not started: {err}", "warn")
+        self._auto_ml(log_convert=False)
+
+    def _auto_ml(self, log_convert: bool = False):
+        p = self.progress
+        if log_convert:
+            snap = self.converter.snapshot()
+            p.log(
+                f"Auto convert finished: {snap['converted']} converted (originals queued in To delete → Converted), "
+                f"{snap['skipped']} already compatible, {snap['errors']} error(s).",
+                "warn" if snap["errors"] else "ok",
+            )
         err = self.scan_and_analyze(log=p.log)
         if err:
             p.log(f"Auto ML not started: {err}", "warn")
