@@ -21,7 +21,7 @@ def _library():
     return current_app.extensions["telegram"].library
 
 
-MARK_LABELS = {"duplicate": "Duplicates", "fake_play": "Fake play",
+MARK_LABELS = {"duplicate": "Duplicates", "download_copy": "Download copies", "fake_play": "Fake play",
                "short_video": "Short videos", "converted": "Converted", "manual": "Manual"}
 
 

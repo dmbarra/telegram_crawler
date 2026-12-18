@@ -137,10 +137,10 @@ KEPT = """kept AS (
 )"""
 
 RATINGS = ("good", "bad", "delete")
-MARK_TYPES = ("duplicate", "fake_play", "short_video", "converted", "manual")
+MARK_TYPES = ("duplicate", "download_copy", "fake_play", "short_video", "converted", "manual")
 # Rule marks store JSON with a "type"; anything else (Viewer marks, plain text) counts as manual.
 MARK_TYPE_SQL = """CASE WHEN json_valid(k.reason)
-     AND json_extract(k.reason, '$.type') IN ('duplicate', 'fake_play', 'short_video', 'converted')
+     AND json_extract(k.reason, '$.type') IN ('duplicate', 'download_copy', 'fake_play', 'short_video', 'converted')
      THEN json_extract(k.reason, '$.type') ELSE 'manual' END"""
 ML_KINDS = "('images', 'videos')"
 
@@ -225,13 +225,13 @@ class Library:
             (media_key, channel_id, message_id, grouped_id, path, kind, mime, size, sha256, caption, msg_date),
         )
 
-    def find_copy(self, channel_id: int, sha256: str, exclude: str):
-        """Paths of kept files in this channel with the same content."""
+    def find_copy(self, sha256: str, exclude: str):
+        """Paths of kept files in any channel with the same content."""
         rows = self._all(
             """SELECT DISTINCT path FROM files
-               WHERE channel_id = ? AND sha256 = ? AND status = 'downloaded' AND path != ?
+               WHERE sha256 = ? AND status = 'downloaded' AND path != ?
                ORDER BY downloaded_at""",
-            (channel_id, sha256, exclude),
+            (sha256, exclude),
         )
         return [r["path"] for r in rows]
 

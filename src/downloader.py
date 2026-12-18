@@ -5,11 +5,12 @@ which the web UI polls. What was downloaded lives in the library (src/db.py).
 
 Files go to DOWNLOADS_DIR/<channel_id>/<type>/<date>_<message_id><ext>.
 
-Two duplicate checks:
-  1. before download — same Telegram file id already downloaded (forwards, re-posts)
-  2. after download  — same content (SHA-256) already in this channel (re-uploads)
+Before download: same Telegram file id already downloaded (forwards, re-posts) → skipped.
+After download: same content (SHA-256) already kept in any channel → file is kept,
+but flagged To delete as a 'download_copy'. Deciding what to delete is left to the user.
 """
 import asyncio
+import json
 from pathlib import Path
 from src.config import DOWNLOADS_DIR
 from src.dedup import hash_file
@@ -67,13 +68,8 @@ async def download_file(message, channel, library, progress):
     rel = Path(result_path).resolve().relative_to(DOWNLOADS_DIR.resolve()).as_posix()
     sha = await asyncio.to_thread(hash_file, Path(result_path))
     # No await between find_copy() and save_file(): parallel downloads in a batch can't both miss.
-    existing = next((p for p in library.find_copy(channel["id"], sha, rel)
+    existing = next((p for p in library.find_copy(sha, rel)
                      if (DOWNLOADS_DIR / p).is_file()), None)
-    if existing:
-        _discard(Path(result_path))
-        rel = existing
-        result = "duplicate"
-        progress.log(f"= #{message.id} is a copy of {existing} — not kept", "warn")
 
     if key:
         library.save_file(
@@ -82,6 +78,11 @@ async def download_file(message, channel, library, progress):
             message.message or None, message.date.isoformat() if message.date else None,
             grouped_id=getattr(message, "grouped_id", None),
         )
+
+    if existing:
+        library.mark_to_delete([(rel, json.dumps({"type": "download_copy", "keeper": existing}))])
+        result = "duplicate"
+        progress.log(f"= #{message.id} is a copy of {existing} — flagged to delete", "warn")
 
     progress.file_end(message.id, result)
     return result

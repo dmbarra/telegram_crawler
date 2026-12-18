@@ -278,4 +278,4 @@ async def run_job(client, channels, filter_type, folder_name, mime,
 
         log(f"  → downloading {len(msgs)} items")
         d, s, e, dup = await download_in_batches(msgs, ch, batch_size, library, progress)
-        log(f"  Downloaded {d} | Skipped {s} | Duplicates {dup} | Errors {e}", "ok")
+        log(f"  Downloaded {d} | Skipped {s} | Flagged copies {dup} | Errors {e}", "ok")

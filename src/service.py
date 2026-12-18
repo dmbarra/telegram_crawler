@@ -465,7 +465,7 @@ class TelegramService:
             await run_job(self._client, channels, filter_type, folder_name, mime,
                           batch_size, max_messages, self.library, p)
             p.log(f"Done. {p.downloaded} downloaded, {p.skipped} skipped, "
-                  f"{p.duplicates} duplicates not kept, {p.errors} errors.", "ok")
+                  f"{p.duplicates} flagged as copies, {p.errors} errors.", "ok")
         except asyncio.CancelledError:
             p.log("Stopped by user.", "warn")
         except Exception as e:

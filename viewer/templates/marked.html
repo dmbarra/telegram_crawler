@@ -57,6 +57,10 @@
             <span class="reason-badge dup" title="Duplicate copy of {{ f.reason.keeper }}">
               Duplicate ({{ f.reason.dup_res }} vs {{ f.reason.keeper_res }})
             </span>
+          {% elif f.reason and f.reason.type == 'download_copy' %}
+            <span class="reason-badge dup" title="Same content as {{ f.reason.keeper }}">Download copy</span>
+            <a href="/media?p={{ f.reason.keeper|urlencode }}" target="_blank" rel="noopener"
+               class="btn small" title="Open the kept file with the same content">Kept file ↗</a>
           {% elif f.reason and f.reason.type == 'short_video' %}
             <span class="reason-badge short" title="Video is shorter than {{ f.reason.limit }}s">
               Short: {{ f.reason.duration }}s (&lt; {{ f.reason.limit }}s rule)
