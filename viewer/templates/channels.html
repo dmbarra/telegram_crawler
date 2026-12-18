@@ -1,0 +1,137 @@
+{% extends "base.html" %}
+{% block title %}Channel Manager{% endblock %}
+
+{% block body %}
+<header>
+  <a href="/" class="btn">← Home</a>
+  <h1>Channel Manager</h1>
+  <a href="/files" class="btn">Files Manager</a>
+  <a href="/download" class="btn">Download</a>
+</header>
+
+<main id="main">
+  <div class="row">
+    <button class="btn" id="cm-forget" disabled
+            title="Drop the deleted records. Files on disk are not touched.">Forget deleted</button>
+    <button class="btn danger" id="cm-reset" disabled
+            title="Delete the files on disk and all records. The channel stays on Telegram and in your list.">Full reset</button>
+    <span class="msg" id="cm-msg">Tick channels, then pick an action. The next download fetches them again.</span>
+  </div>
+  <ul class="fm-failed error" id="cm-failed"></ul>
+
+  <p class="muted">
+    Kept: on disk. Missing: recorded, but the file is gone (it downloads again).
+    Deleted: you deleted it (it downloads again and is flagged To delete).
+  </p>
+  <table class="fm">
+    <thead><tr><th><input type="checkbox" id="cm-all" title="Select all"></th>
+      <th>Channel</th><th class="num">Kept</th><th class="num">Missing</th><th class="num">Deleted</th>
+      <th>Last download</th></tr></thead>
+    <tbody id="cm-rows">
+      {% for c in channels %}
+        <tr>
+          <td><input type="checkbox" class="cm-cb" data-channel="{{ c.id }}" data-label="{{ c.title }}"></td>
+          <td class="name">{{ c.title }} <span class="muted">{{ c.id }}</span></td>
+          <td class="num">{{ c.kept }}</td>
+          <td class="num">{{ c.missing }}</td>
+          <td class="num">{{ c.deleted }}</td>
+          <td class="muted">{{ c.last or "" }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="6" class="muted">No channels in the database yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</main>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const msg = document.getElementById("cm-msg");
+const failedList = document.getElementById("cm-failed");
+const rows = document.getElementById("cm-rows");
+const allCb = document.getElementById("cm-all");
+const forgetBtn = document.getElementById("cm-forget");
+const resetBtn = document.getElementById("cm-reset");
+
+const setMsg = (text, cls) => { msg.textContent = text; msg.className = "msg " + (cls || ""); };
+const selected = () => [...document.querySelectorAll(".cm-cb:checked")];
+const updateButtons = () => { forgetBtn.disabled = resetBtn.disabled = selected().length === 0; };
+
+function cell(text, cls) {
+  const td = document.createElement("td");
+  if (cls) td.className = cls;
+  td.textContent = text;
+  return td;
+}
+
+async function reloadRows() {
+  const data = await (await fetch("/api/channels")).json();
+  rows.replaceChildren(...data.channels.map((c) => {
+    const tr = document.createElement("tr");
+    const cbTd = document.createElement("td");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "cm-cb";
+    cb.dataset.channel = c.id;
+    cb.dataset.label = c.title;
+    cbTd.append(cb);
+    const name = cell(c.title + " ", "name");
+    const id = document.createElement("span");
+    id.className = "muted";
+    id.textContent = c.id;
+    name.append(id);
+    tr.append(cbTd, name, cell(c.kept, "num"), cell(c.missing, "num"), cell(c.deleted, "num"),
+              cell(c.last || "", "muted"));
+    return tr;
+  }));
+  allCb.checked = false;
+  updateButtons();
+}
+
+async function run(mode) {
+  const sel = selected();
+  const ids = sel.map((cb) => Number(cb.dataset.channel));
+  const names = sel.map((cb) => "• " + cb.dataset.label).join("\n");
+  const what = mode === "reset"
+    ? "FULL RESET: delete the files on disk, thumbnails and all records (ratings, ML, To delete marks).\n" +
+      "The channel stays on Telegram and in your list."
+    : "Forget deleted records. Files on disk are not touched.";
+  if (!confirm(`${what}\n\n${names}\n\nThe next download fetches them again.`)) return;
+  forgetBtn.disabled = resetBtn.disabled = true;
+  failedList.replaceChildren();
+  setMsg("Working…");
+  try {
+    const resp = await fetch("/api/channels/reset", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, channels: ids }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || "HTTP " + resp.status);
+    const done = mode === "reset"
+      ? `Reset ${ids.length} channel(s): ${data.forgotten} record(s) forgotten, ${data.removed} file(s) deleted, freed ${data.freed}.`
+      : `Forgot ${data.forgotten} deleted record(s) in ${ids.length} channel(s).`;
+    if (data.failed.length) {
+      setMsg(`${done} ${data.failed.length} error(s):`, "error");
+      failedList.replaceChildren(...data.failed.map((f) => {
+        const li = document.createElement("li"); li.textContent = f; return li;
+      }));
+    } else {
+      setMsg(`${done} Run a download to fetch them again. This is also in the Download log.`, "ok");
+    }
+    await reloadRows();
+  } catch (err) {
+    setMsg("Failed: " + err.message, "error");
+    updateButtons();
+  }
+}
+
+rows.addEventListener("change", (e) => { if (e.target.classList.contains("cm-cb")) updateButtons(); });
+allCb.addEventListener("change", () => {
+  document.querySelectorAll(".cm-cb").forEach((cb) => { cb.checked = allCb.checked; });
+  updateButtons();
+});
+forgetBtn.addEventListener("click", () => run("forget_deleted"));
+resetBtn.addEventListener("click", () => run("reset"));
+</script>
+{% endblock %}

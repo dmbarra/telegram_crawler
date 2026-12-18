@@ -277,5 +277,8 @@ async def run_job(client, channels, filter_type, folder_name, mime,
             continue
 
         log(f"  → downloading {len(msgs)} items")
-        d, s, e, dup = await download_in_batches(msgs, ch, batch_size, library, progress)
-        log(f"  Downloaded {d} | Skipped {s} | Flagged copies {dup} | Errors {e}", "ok")
+        n = await download_in_batches(msgs, ch, batch_size, library, progress)
+        flagged = n["deleted_before"] + n["same_file_id"] + n["same_content"]
+        log(f"  Downloaded {n['downloaded']} | Already have {n['skipped']} | Flagged to delete {flagged} "
+            f"(deleted before {n['deleted_before']}, same file {n['same_file_id']}, "
+            f"same content {n['same_content']}) | Errors {n['error']}", "ok")

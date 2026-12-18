@@ -13,6 +13,7 @@
       {% endfor %}
     </select>
   </form>
+  <a href="/channels" class="btn">Channel Manager</a>
   <a href="/files/marked" id="mk-link" class="btn{% if marked %} danger{% endif %}">To delete ({{ marked }}{% if marked %} · {{ marked_size }}{% endif %})</a>
   <div class="stats">{{ free_str }} free of {{ disk_str }}</div>
 </header>
@@ -22,7 +23,7 @@
   <div class="row">
     <button class="btn danger" id="fm-delete" disabled>Delete selected</button>
     <span class="msg" id="fm-msg">
-      {% if channel %}Deleted files are remembered and never downloaded again.{% else %}Deleting a channel removes all its files, database records, and leaves it on Telegram.{% endif %}
+      {% if channel %}Deleted files download again next time and are flagged To delete.{% else %}Deleting a channel removes all its files, database records, and leaves it on Telegram.{% endif %}
     </span>
   </div>
   <ul class="fm-failed error" id="fm-failed"></ul>

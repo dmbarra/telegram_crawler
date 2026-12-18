@@ -353,7 +353,7 @@ class TelegramService:
         return extra_removed, extra_freed, None
 
     def delete_files(self, paths=(), channel_ids=()):
-        """Delete individual files (marked deleted so they are not re-downloaded),
+        """Delete individual files (marked deleted; a re-download flags them To delete),
         or delete whole channels (files + folder + thumbnails + all DB records + leave on Telegram).
         Returns (summary dict, None) or (None, error message)."""
         root = DOWNLOADS_DIR.resolve()
@@ -431,6 +431,67 @@ class TelegramService:
             "failed": failed,
         }, None
 
+    def channel_manager(self) -> list:
+        """One dict per known channel: kept, missing on disk, deleted, last download."""
+        out = {}
+        for r in self.library.channel_manager_rows():
+            c = out.setdefault(r["id"], {"id": r["id"], "title": r["title"], "last": r["last_downloaded_at"],
+                                         "kept": 0, "missing": 0, "deleted": 0})
+            if r["status"] == "deleted":
+                c["deleted"] += 1
+            elif r["status"] == "downloaded":
+                c["kept" if (DOWNLOADS_DIR / r["path"]).is_file() else "missing"] += 1
+        return sorted(out.values(), key=lambda c: c["title"].lower())
+
+    def reset_channels(self, channel_ids, mode: str):
+        """mode 'forget_deleted': drop deleted records so they download again.
+        mode 'reset': delete the channel's files, folder and records; the channel stays.
+        Returns (summary dict, None) or (None, error message)."""
+        root = DOWNLOADS_DIR.resolve()
+        titles = self.library.channel_titles()
+        with self._lock:
+            if self.progress.running:
+                return None, "Wait until the download finishes"
+            if self.converter.running:
+                return None, "Wait until video conversion finishes"
+            forgotten = removed = freed = 0
+            failed = []
+            for cid in dict.fromkeys(channel_ids):
+                label = titles.get(str(cid), f"Channel {cid}")
+                if mode == "forget_deleted":
+                    n = self.library.forget_deleted(cid)
+                    forgotten += n
+                    self.progress.log(f"Channel Manager: {label}: forgot {n} deleted record(s). "
+                                      "They download again next time.", "ok")
+                    continue
+                self.analyzer.stop_channel(cid)
+                errs = []
+                for rel in self.library.all_channel_paths(cid):
+                    existed, size, err = self._unlink_file(root, rel)
+                    if err:
+                        errs.append(err)
+                    elif existed:
+                        removed += 1
+                        freed += size
+                extra_n, extra_bytes, dir_err = self._delete_channel_folder(root, cid)
+                removed += extra_n
+                freed += extra_bytes
+                if dir_err:
+                    errs.append(dir_err)
+                if errs:
+                    failed.extend(errs)
+                    self.progress.log(f"Channel Manager: {label}: reset stopped, {len(errs)} error(s). "
+                                      "Records kept.", "error")
+                    continue
+                n = self.library.reset_channel(cid)
+                forgotten += n
+                self.progress.log(f"Channel Manager: {label}: reset, {n} record(s) forgotten. "
+                                  "Everything downloads again next time.", "ok")
+
+        if self._on_job_done:
+            self._on_job_done()
+        return {"forgotten": forgotten, "removed": removed, "freed": freed, "failed": failed}, None
+
     def scan_and_analyze(self, force: bool = False, log=None):
         """Media info scan, then ML on every channel. Returns an error message, or None if started."""
         if self.converter.running or self.scanner.running or self.analyzer.running:
@@ -464,8 +525,8 @@ class TelegramService:
         try:
             await run_job(self._client, channels, filter_type, folder_name, mime,
                           batch_size, max_messages, self.library, p)
-            p.log(f"Done. {p.downloaded} downloaded, {p.skipped} skipped, "
-                  f"{p.duplicates} flagged as copies, {p.errors} errors.", "ok")
+            p.log(f"Done. {p.downloaded} downloaded, {p.skipped} already had, "
+                  f"{p.duplicates} flagged to delete, {p.errors} errors.", "ok")
         except asyncio.CancelledError:
             p.log("Stopped by user.", "warn")
         except Exception as e:
