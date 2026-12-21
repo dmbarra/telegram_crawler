@@ -38,7 +38,15 @@ _ALREADY_LEFT_CODES = {
     "PEER_ID_INVALID",
     "CHAT_FORBIDDEN",
     "CHANNEL_PUBLIC_GROUP_NA",
+    "CHAT_INVALID",
+    "USERNAME_NOT_OCCUPIED",
+    "USERNAME_INVALID",
 }
+
+
+def _is_gone(e: Exception) -> bool:
+    """True when Telegram says the group/channel no longer exists or we are not in it."""
+    return getattr(e, "message", None) in _ALREADY_LEFT_CODES or getattr(e, "code", None) == 400
 
 
 class TelegramService:
@@ -268,26 +276,29 @@ class TelegramService:
             except ValueError:
                 continue
             except Exception as e:
-                if getattr(e, "message", None) in _ALREADY_LEFT_CODES:
+                if _is_gone(e):
                     continue
                 raise
         return None, None
 
-    async def _leave_entity(self, entity) -> None:
-        """Quit a Telegram channel, supergroup, or basic group."""
+    async def _leave_entity(self, entity) -> bool:
+        """Quit a Telegram channel, supergroup, or basic group. False if there was nothing to leave."""
         if isinstance(entity, (ChannelForbidden, ChatForbidden)):
-            return
+            return False
+        if getattr(entity, "left", False) or getattr(entity, "deactivated", False):
+            return False
         if isinstance(entity, Channel):
             await self._client(LeaveChannelRequest(entity))
-            return
+            return True
         if isinstance(entity, Chat):
             await self._client(DeleteChatUserRequest(chat_id=entity.id, user_id=InputUserSelf()))
             try:
                 await self._client(DeleteHistoryRequest(peer=entity, max_id=0, just_clear=False, revoke=False))
             except Exception:
                 pass
-            return
+            return True
         await self._client.delete_dialog(entity)
+        return True
 
     async def _leave_channels(self, channel_ids):
         """Leave the given channels/groups on Telegram and drop them from in-memory lists.
@@ -300,11 +311,11 @@ class TelegramService:
             try:
                 ch, entity = await self._resolve_entity_for_leave(cid)
                 if entity is not None and (ch is None or ch["member"]):
-                    await self._leave_entity(entity)
-                    left_count += 1
+                    if await self._leave_entity(entity):
+                        left_count += 1
                 succeeded.append(cid)
             except Exception as e:
-                if getattr(e, "message", None) in _ALREADY_LEFT_CODES:
+                if _is_gone(e):
                     succeeded.append(cid)
                 else:
                     label = cached["title"] if cached else f"Channel {cid}"
