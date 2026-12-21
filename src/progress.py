@@ -28,6 +28,7 @@ class Progress:
         self.skipped = 0
         self.errors = 0
         self.duplicates = 0
+        self.flag_reasons = {}
         self.active = {}
 
     # ─── job lifecycle ──────────────────────────────────────────
@@ -82,7 +83,7 @@ class Progress:
                 if total:
                     f["total"] = total
 
-    def file_end(self, key, result: str) -> None:
+    def file_end(self, key, result: str, reason: str | None = None) -> None:
         with self._lock:
             self.active.pop(key, None)
             self.files_done += 1
@@ -92,6 +93,8 @@ class Progress:
                 self.skipped += 1
             elif result == "duplicate":
                 self.duplicates += 1
+                if reason:
+                    self.flag_reasons[reason] = self.flag_reasons.get(reason, 0) + 1
             else:
                 self.errors += 1
 
@@ -114,6 +117,7 @@ class Progress:
                 "skipped": self.skipped,
                 "errors": self.errors,
                 "duplicates": self.duplicates,
+                "flag_reasons": dict(self.flag_reasons),
                 "active": [dict(f) for f in self.active.values()],
                 "log": [e for e in self._log if e["id"] > since],
             }

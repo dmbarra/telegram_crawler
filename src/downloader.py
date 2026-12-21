@@ -105,7 +105,7 @@ async def download_file(message, channel, library, progress):
         library.mark_to_delete([(rel, json.dumps({"type": "download_copy", "why": why, "keeper": keeper}))])
         progress.log(f"= #{message.id} flagged to delete ({why.replace('_', ' ')})"
                      + (f", kept file {keeper}" if keeper else ""), "warn")
-        progress.file_end(message.id, "duplicate")
+        progress.file_end(message.id, "duplicate", why)
         return why
 
     progress.file_end(message.id, "downloaded")
