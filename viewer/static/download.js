@@ -6,34 +6,6 @@ let channelsLoaded = false;
 let jobStartedAt = null;
 let tgReady = false;
 let jobRunning = false;
-let resultShownFor = null;
-
-const REASON_LABELS = { deleted_before: "deleted before", same_file_id: "same file", same_content: "same content" };
-
-const reasonText = (reasons) => Object.keys(REASON_LABELS)
-  .filter((k) => reasons[k]).map((k) => `${REASON_LABELS[k]} ${reasons[k]}`).join(" · ");
-
-async function showJobResult(j) {
-  const el = $("job-result");
-  if (!j.duplicates) {
-    el.textContent = "No copies found. Nothing was marked to delete.";
-    el.className = "msg ok";
-    return;
-  }
-  el.textContent = `Marked ${j.duplicates} file(s) as To delete because the content already exists (${reasonText(j.flag_reasons)}).`;
-  el.className = "msg warn";
-  try {
-    const d = await api("/api/files/marked/counts");
-    const v = d.views.find((x) => x.type === "download_copy");
-    if (v) el.textContent += ` Download copies now has ${v.count} file(s) · ${v.size_str}. `;
-  } catch (_) {
-    el.textContent += " ";
-  }
-  const link = document.createElement("a");
-  link.href = "/files/marked?type=download_copy";
-  link.textContent = "Open Download copies →";
-  el.appendChild(link);
-}
 
 async function api(path, body) {
   const opts = body === undefined ? {} : {
@@ -320,16 +292,6 @@ function renderJob(j) {
   $("t-s").textContent = j.skipped;
   $("t-e").textContent = j.errors;
   $("t-dup").textContent = j.duplicates;
-  const why = reasonText(j.flag_reasons || {});
-  $("t-why").textContent = why ? `(${why})` : "";
-
-  if (j.running) {
-    resultShownFor = null;
-    $("job-result").textContent = "";
-  } else if (j.finished_at && resultShownFor !== j.finished_at) {
-    resultShownFor = j.finished_at;
-    showJobResult(j);
-  }
 
   $("stop").disabled = !j.running || j.stopping;
   renderActive(j.active);

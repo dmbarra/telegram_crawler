@@ -33,12 +33,18 @@
   <div class="grid" style="--tile-size: 220px;">
     {% for f in entries %}
       {% set dup = f.reason and f.reason.type == 'duplicate' %}
-      <div class="tile-wrap" data-path="{{ f.rel }}" data-bytes="{{ f.size }}"
+      {% set copy = f.reason and f.reason.type == 'download_copy' %}
+      {% set why = {'deleted_before': 'deleted before', 'same_file_id': 'same Telegram file',
+                    'same_content': 'same content'}.get(f.reason.why, 'same content') if copy else '' %}
+      {% set group = dup or (copy and f.reason.keeper) %}
+      <div class="tile-wrap" data-path="{{ f.rel }}" data-bytes="{{ f.size }}"{% if f.type == 'video' %} data-video="1"{% endif %}
            {% if dup %}data-keeper="{{ f.reason.keeper }}" data-keeper-res="{{ f.reason.keeper_res or '' }}"
-           data-dup-res="{{ f.reason.dup_res or '' }}" data-size="{{ f.size_str }}"{% endif %}>
-        <a class="tile{% if f.type != 'image' %} {{ f.type }}{% endif %}{% if dup %} dup-tile{% endif %}"
+           data-dup-res="{{ f.reason.dup_res or '' }}" data-size="{{ f.size_str }}"
+           {% elif group %}data-keeper="{{ f.reason.keeper }}" data-keeper-res=""
+           data-dup-res="{{ why|capitalize }}" data-size="{{ f.size_str }}"{% endif %}>
+        <a class="tile{% if f.type != 'image' %} {{ f.type }}{% endif %}{% if group %} dup-tile{% endif %}"
            href="/media?p={{ f.rel|urlencode }}" target="_blank" rel="noopener"
-           title="{% if dup %}Click to see the duplicate group · {% endif %}{{ f.channel_title }} · {{ f.name }} · {{ f.size_str }}">
+           title="{% if group %}Click to see the duplicate group · {% endif %}{{ f.channel_title }} · {{ f.name }} · {{ f.size_str }}">
           {% if f.type == "image" %}
             <img src="/media?p={{ f.rel|urlencode }}" loading="lazy" decoding="async" alt="">
           {% elif f.type == "video" %}
@@ -57,14 +63,10 @@
             <span class="reason-badge dup" title="Duplicate copy of {{ f.reason.keeper }}">
               Duplicate ({{ f.reason.dup_res }} vs {{ f.reason.keeper_res }})
             </span>
-          {% elif f.reason and f.reason.type == 'download_copy' %}
-            {% set why = {'deleted_before': 'deleted before', 'same_file_id': 'same Telegram file',
-                          'same_content': 'same content'}.get(f.reason.why, 'same content') %}
-            <span class="reason-badge dup" title="{{ why }}{% if f.reason.keeper %} as {{ f.reason.keeper }}{% endif %}">Download copy: {{ why }}</span>
-            {% if f.reason.keeper %}
-              <a href="/media?p={{ f.reason.keeper|urlencode }}" target="_blank" rel="noopener"
-                 class="btn small" title="Open the kept file">Kept file ↗</a>
-            {% endif %}
+          {% elif group %}
+            <span class="reason-badge dup" title="Duplicate copy of {{ f.reason.keeper }}">Duplicate ({{ why }})</span>
+          {% elif copy %}
+            <span class="reason-badge dup" title="You deleted this image before. No other copy is on disk.">Deleted image</span>
           {% elif f.reason and f.reason.type == 'short_video' %}
             <span class="reason-badge short" title="Video is shorter than {{ f.reason.limit }}s">
               Short: {{ f.reason.duration }}s (&lt; {{ f.reason.limit }}s rule)
@@ -136,6 +138,7 @@ let currentKeeper = null;
 
 const setMsg = (el, text, cls) => { el.textContent = text; el.className = "msg " + (cls || ""); };
 const mediaUrl = (p) => "/media?p=" + encodeURIComponent(p);
+const previewUrl = (p, video) => (video ? "/thumb?p=" : "/media?p=") + encodeURIComponent(p);
 const fmtSize = (n) => {
   if (n < 1024) return `${n} B`;
   if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
@@ -208,7 +211,7 @@ function renderGroup() {
     const wrap = document.createElement("div");
     wrap.className = "compare-img-wrap";
     const img = document.createElement("img");
-    img.src = mediaUrl(t.dataset.path);
+    img.src = previewUrl(t.dataset.path, t.dataset.video);
     img.alt = "Copy";
     wrap.append(img);
     const meta = document.createElement("div");
@@ -247,7 +250,7 @@ function renderGroup() {
 
 function openGroup(tile) {
   currentKeeper = tile.dataset.keeper;
-  grpKeeperImg.src = mediaUrl(currentKeeper);
+  grpKeeperImg.src = previewUrl(currentKeeper, tile.dataset.video);
   grpKeeperLink.href = mediaUrl(currentKeeper);
   grpKeeperRes.textContent = tile.dataset.keeperRes ? `Resolution: ${tile.dataset.keeperRes}` : "";
   setMsg(grpMsg, "");

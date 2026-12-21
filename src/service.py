@@ -546,7 +546,7 @@ class TelegramService:
             p.finish()
             if self._on_job_done:
                 self._on_job_done()
-            if p.downloaded:
+            if p.downloaded or p.duplicates:
                 threading.Thread(target=self._auto_post_download, daemon=True, name="auto-post").start()
 
     def _auto_post_download(self):
