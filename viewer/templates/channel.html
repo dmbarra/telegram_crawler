@@ -52,10 +52,10 @@
     <form class="banner" method="get">
       <input type="hidden" name="face" value="{{ face_query.id }}">
       <span>Same person as face #{{ face_query.id }} of <b>{{ face_query.name }}</b> ·
-        {{ total }} image{% if total != 1 %}s{% endif %} · score ≥</span>
-      <select name="min" onchange="this.form.submit()" title="Higher = stricter match">
-        {% for m in min_scores %}
-          <option value="{{ m }}" {% if m == face_query.min %}selected{% endif %}>{{ m }}{% if m == 0.363 %} (default){% endif %}</option>
+        {{ total }} image{% if total != 1 %}s{% endif %} · match</span>
+      <select name="min" onchange="this.form.submit()" title="Loose finds more but may mix look-alikes. Strict shows only very clear matches.">
+        {% for m, label in min_scores %}
+          <option value="{{ m }}" {% if m == face_query.min %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
       <a class="btn small primary" href="{{ url_for('groups.person_page', face=face_query.id, min=face_query.min) }}">All channels &amp; packages →</a>

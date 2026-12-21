@@ -63,7 +63,7 @@
   });
 
   rebuildBtn.addEventListener("click", async () => {
-    if (!confirm("Rebuild all groups, by look and by face, with the current tightness?\n\n" +
+    if (!confirm("Rebuild all groups, by look and by face, with the current match setting?\n\n" +
                  "Every group is made again from the saved vectors. No ML run is needed.")) return;
     newBtn.disabled = rebuildBtn.disabled = true;
     try { await post("/api/groups/start", { rebuild: true }); refresh(); }
@@ -74,7 +74,7 @@
     try {
       const d = await post("/api/groups/tightness", { kind, level: Number(level.value) });
       level.value = d.level;
-      setMsg(`Saved tightness ${d.level}. New ${what(kind)} use it now. Press Rebuild all to apply it to every group.`, "ok");
+      setMsg(`Saved: ${level.options[level.selectedIndex].text.split(":")[0]}. New ${what(kind)} use it now. Press Rebuild all to apply it to every group.`, "ok");
     } catch (err) {
       setMsg("Not saved: " + err.message, "error");
     }

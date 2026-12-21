@@ -9,7 +9,7 @@ from flask import (
     send_file, send_from_directory,
 )
 from src.db import RATINGS
-from src.faces import MIN_SCORES, SAME_PERSON, same_person
+from src.faces import MATCH_LABELS, SAME_PERSON, same_person, score_word
 from viewer import config
 from viewer.download_routes import _json_body
 from viewer.helpers import (
@@ -116,7 +116,7 @@ def channel_page(channel):
     # The other filters do not apply in this mode.
     face_id = request.args.get("face", type=int)
     min_score = request.args.get("min", SAME_PERSON, type=float)
-    if min_score not in MIN_SCORES:
+    if min_score not in MATCH_LABELS:
         min_score = SAME_PERSON
     face_query = None
     scores = {}
@@ -143,6 +143,7 @@ def channel_page(channel):
     files = [file_item(r) for r in rows]
     for f in files:
         f["score"] = scores.get(f["rel"])
+        f["score_word"] = score_word(f["score"], "face")
     url_args = {k: v for k, v in ({"face": face_id, "min": min_score} if face_query else
                                   {"type": kind, "sort": sort_key, "q": q, "rating": rating,
                                    "faces": faces, "cat": cat}).items() if v}
@@ -163,7 +164,7 @@ def channel_page(channel):
         pager_args={"channel": channel, **url_args},
         empty_text=("No image has a face this close. Try a lower score." if face_query
                     else "No files match your filters."),
-        min_scores=MIN_SCORES,
+        min_scores=list(MATCH_LABELS.items()),
         current_faces=faces,
         face_options=FACE_FILTER_LABELS,
         current_cat=cat,

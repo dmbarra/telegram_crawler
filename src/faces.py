@@ -3,7 +3,15 @@ import numpy as np
 
 # SFace cosine score: >= 0.363 means same person (OpenCV's published threshold).
 SAME_PERSON = 0.363
-MIN_SCORES = (0.30, 0.363, 0.45, 0.55, 0.65)
+MATCH_LABELS = {0.32: "Loose", SAME_PERSON: "Normal", 0.45: "Strict"}
+
+
+def score_word(score, kind: str = "face") -> str:
+    """Match score in plain words. look = CLIP image vectors, which score much higher."""
+    if score is None:
+        return ""
+    strong, good = (0.90, 0.82) if kind == "look" else (0.55, 0.40)
+    return "Strong" if score >= strong else "Good" if score >= good else "Weak"
 
 
 def same_person(query: bytes, faces, min_score: float) -> list:

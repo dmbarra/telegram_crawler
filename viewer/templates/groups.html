@@ -15,10 +15,10 @@
     <div class="row">
       <button class="btn primary" id="grp-new" disabled>Group new</button>
       <button class="btn" id="grp-rebuild" disabled>Rebuild all</button>
-      <label>Tightness
+      <label>Match
         <select id="grp-level">
-          {% for n, label, value in levels %}
-            <option value="{{ n }}" {% if n == level %}selected{% endif %}>{{ label }} ({{ value }})</option>
+          {% for n, label in levels %}
+            <option value="{{ n }}" {% if n == level %}selected{% endif %}>{{ label }}</option>
           {% endfor %}
         </select></label>
     </div>

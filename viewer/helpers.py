@@ -60,7 +60,10 @@ def file_item(row) -> dict:
     keys = row.keys()
     category = (row["category"] or "") if "category" in keys else ""
     cat_score = row["cat_score"] if "cat_score" in keys else None
+    size_str = fmt_size(row["size"] or 0)
+    duration = row["duration"] if kind_to_type(row["kind"]) == "video" else None
     return {
+        "tile_text": f"{fmt_duration(duration)} · {size_str}" if duration else size_str,
         "rel": row["path"],
         "name": name,
         "label": caption[:80] or name,

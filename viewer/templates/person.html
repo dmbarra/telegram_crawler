@@ -26,10 +26,10 @@
       <input type="hidden" name="from_kind" value="{{ from_kind }}">
       <input type="hidden" name="from_gid" value="{{ from_gid }}">
     {% endif %}
-    <span>Face #{{ query_face.id }} (<b>{{ query_face.name }}</b>) · score ≥</span>
-    <select name="min" onchange="this.form.submit()" title="Higher = stricter match">
-      {% for m in min_scores %}
-        <option value="{{ m }}" {% if m == query_face.min %}selected{% endif %}>{{ m }}{% if m == 0.363 %} (default){% endif %}</option>
+    <span>Face #{{ query_face.id }} (<b>{{ query_face.name }}</b>) · match</span>
+    <select name="min" onchange="this.form.submit()" title="Loose finds more but may mix look-alikes. Strict shows only very clear matches.">
+      {% for m, label in min_scores %}
+        <option value="{{ m }}" {% if m == query_face.min %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
     <input type="hidden" name="pkg" value="{{ '1' if include_pkg else '0' }}" id="pkg-hidden">
@@ -71,7 +71,7 @@
         <p class="muted">This person is not found in any other group.</p>
       {% endfor %}
       {% if groups_hidden %}
-        <p class="muted">{{ groups_hidden }} more group{% if groups_hidden != 1 %}s{% endif %} not shown. Raise the match score to narrow it down.</p>
+        <p class="muted">{{ groups_hidden }} more group{% if groups_hidden != 1 %}s{% endif %} not shown. Pick Strict to narrow it down.</p>
       {% endif %}
     </section>
   {% endif %}

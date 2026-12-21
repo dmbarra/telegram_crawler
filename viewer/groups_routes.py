@@ -2,8 +2,8 @@
 from urllib.parse import quote
 from flask import Blueprint, abort, current_app, jsonify, render_template, request, url_for
 
-from src.faces import MIN_SCORES, SAME_PERSON, distinct_faces, same_person
-from src.groups import KINDS, LEVELS
+from src.faces import MATCH_LABELS, SAME_PERSON, distinct_faces, same_person, score_word
+from src.groups import KINDS
 from viewer import config
 from viewer.download_routes import _json_body
 from viewer.helpers import face_crop, file_item, group_card, paginate
@@ -12,8 +12,7 @@ from viewer.routes import _per_page
 bp = Blueprint("groups", __name__)
 
 TITLES = {"look": "By look", "face": "By face"}
-LEVEL_LABELS = ("Fewer, bigger groups", "Bigger groups", "Normal", "Smaller groups",
-                "More, smaller groups")
+LEVEL_LABELS = ("Loose: finds more, may mix look-alikes", "Normal", "Strict: only very clear matches")
 MIN_IMAGES = 3
 
 
@@ -39,7 +38,7 @@ def groups_page(kind):
         **paged, total=len(shown),
         pager_endpoint="groups.groups_page", pager_args={"kind": kind, **({"all": "1"} if show_all else {})},
         hidden=len(rows) - len(shown), show_all=show_all, min_images=MIN_IMAGES,
-        level=grouper.level(kind), levels=list(zip(range(1, 6), LEVEL_LABELS, LEVELS[kind])))
+        level=grouper.level(kind), levels=list(enumerate(LEVEL_LABELS, 1)))
 
 
 @bp.route("/viewer/groups/<kind>/<int:gid>")
@@ -54,6 +53,7 @@ def group_page(kind, gid):
     files = [file_item(r) for r in lib.kept_rows([p for p, _ in page_matches])]
     for f in files:
         f["score"] = scores.get(f["rel"])
+        f["score_word"] = score_word(f["score"], kind)
     group_faces = [
         {
             "id": gf["id"],
@@ -121,7 +121,7 @@ def person_page():
         abort(404)
 
     min_score = request.args.get("min", SAME_PERSON, type=float)
-    if min_score not in MIN_SCORES:
+    if min_score not in MATCH_LABELS:
         min_score = SAME_PERSON
     include_pkg = request.args.get("pkg", "1") != "0"
     sort_mode = request.args.get("sort", "grouped")
@@ -177,6 +177,7 @@ def person_page():
         item = file_item(r)
         s, reason = entry_meta[item["rel"]]
         item["score"] = s
+        item["score_word"] = score_word(s)
         item["pkg_reason"] = reason
         ch_title = titles.get(str(item["channel"]), f"Channel {item['channel']}")
         item["channel_title"] = ch_title
@@ -210,7 +211,7 @@ def person_page():
             "crop": face_crop(query),
             "min": min_score,
         },
-        min_scores=MIN_SCORES,
+        min_scores=list(MATCH_LABELS.items()),
         include_pkg=include_pkg,
         sort_mode=sort_mode,
         sort_options=PERSON_SORTS,
@@ -220,7 +221,7 @@ def person_page():
         groups_hidden=groups_hidden,
         group_kind=from_kind or "face",
         titles=TITLES,
-        empty_text="No matching faces found. Try a lower match score.",
+        empty_text="No matching faces found. Try the Loose match.",
         tile_size=config.TILE_SIZE,
     )
 
@@ -243,7 +244,7 @@ def start():
 def tightness():
     body = _json_body()
     kind, level = body.get("kind"), body.get("level")
-    if kind not in KINDS or isinstance(level, bool) or level not in range(1, 6):
+    if kind not in KINDS or isinstance(level, bool) or level not in range(1, len(LEVEL_LABELS) + 1):
         abort(400)
     _tg().grouper.set_level(kind, level)
     return jsonify(kind=kind, level=_tg().grouper.level(kind))

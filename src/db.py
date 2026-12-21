@@ -853,6 +853,11 @@ class Library:
     def groups_state(self, kind: str) -> list:
         return self._all("SELECT id, vsum, size FROM ml_groups WHERE kind = ?", (kind,))
 
+    def face_group_members(self) -> list:
+        """(face id, group id, vector) of every grouped face."""
+        return self._all("""SELECT m.face_id, m.group_id, fc.vector
+                            FROM face_members m JOIN faces fc ON fc.id = m.face_id ORDER BY m.face_id""")
+
     def save_grouping(self, kind: str, groups: dict, members: list, merges: list, rebuild: bool) -> dict:
         """Write one grouping run in a single transaction.
         groups: {key: (vsum bytes, size)} where an int key is an existing group and a str key is new.
