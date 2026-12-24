@@ -165,13 +165,15 @@ SORTS = {
 }
 
 
+_TRANSIENT_SQLITE_ERRORS = ("locking protocol", "database is locked", "disk i/o error")
+
+
 class Library:
     def __init__(self, db_path: Path):
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._db_path = db_path
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn = self._connect()
         self._conn.executescript(SCHEMA)
         try:
             self._conn.execute("ALTER TABLE ratings ADD COLUMN reason TEXT")
@@ -193,17 +195,51 @@ class Library:
                 pass
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_files_channel_msg ON files(channel_id, message_id)")
 
-    def _all(self, sql, args=()):
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self._db_path), timeout=30.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000")
+        conn.execute("PRAGMA journal_mode=TRUNCATE")
+        return conn
+
+    def _reopen(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+        self._conn = self._connect()
+
+    @staticmethod
+    def _is_transient(err: sqlite3.OperationalError) -> bool:
+        msg = str(err).lower()
+        return any(s in msg for s in _TRANSIENT_SQLITE_ERRORS)
+
+    def _with_retry(self, fn, write: bool = False):
         with self._lock:
-            return self._conn.execute(sql, args).fetchall()
+            for attempt in range(2):
+                if self._conn is None:
+                    self._reopen()
+                try:
+                    if write:
+                        with self._conn:
+                            return fn(self._conn)
+                    return fn(self._conn)
+                except sqlite3.OperationalError as e:
+                    if attempt == 0 and self._is_transient(e):
+                        self._reopen()
+                        continue
+                    raise
+
+    def _all(self, sql, args=()):
+        return self._with_retry(lambda c: c.execute(sql, args).fetchall())
 
     def _one(self, sql, args=()):
-        with self._lock:
-            return self._conn.execute(sql, args).fetchone()
+        return self._with_retry(lambda c: c.execute(sql, args).fetchone())
 
     def _run(self, sql, args=()):
-        with self._lock, self._conn:
-            return self._conn.execute(sql, args).rowcount
+        return self._with_retry(lambda c: c.execute(sql, args).rowcount, write=True)
 
     # ─── files ──────────────────────────────────────────────────
     def get_file(self, media_key: str):
@@ -241,26 +277,28 @@ class Library:
         return [r["path"] for r in rows]
 
     def mark_deleted(self, paths) -> None:
-        with self._lock, self._conn:
-            self._conn.executemany(
+        def _tx(c):
+            c.executemany(
                 """UPDATE files SET status = 'deleted', deleted_at = datetime('now')
                    WHERE path = ? AND status = 'downloaded'""",
                 [(p,) for p in paths],
             )
-            self._conn.executemany("DELETE FROM ratings WHERE path = ?", [(p,) for p in paths])
-            self._conn.executemany("DELETE FROM media_info WHERE path = ?", [(p,) for p in paths])
+            c.executemany("DELETE FROM ratings WHERE path = ?", [(p,) for p in paths])
+            c.executemany("DELETE FROM media_info WHERE path = ?", [(p,) for p in paths])
             for sql in FORGET_ML:
-                self._conn.executemany(sql, [(p,) for p in paths])
+                c.executemany(sql, [(p,) for p in paths])
+        self._with_retry(_tx, write=True)
 
     def repoint(self, old: str, new: str) -> None:
-        with self._lock, self._conn:
-            self._conn.execute("UPDATE files SET path = ? WHERE path = ?", (new, old))
+        def _tx(c):
+            c.execute("UPDATE files SET path = ? WHERE path = ?", (new, old))
             # The kept copy keeps its own rating if it has one.
-            self._conn.execute("UPDATE OR IGNORE ratings SET path = ? WHERE path = ?", (new, old))
-            self._conn.execute("DELETE FROM ratings WHERE path = ?", (old,))
-            self._conn.execute("DELETE FROM media_info WHERE path = ?", (old,))
+            c.execute("UPDATE OR IGNORE ratings SET path = ? WHERE path = ?", (new, old))
+            c.execute("DELETE FROM ratings WHERE path = ?", (old,))
+            c.execute("DELETE FROM media_info WHERE path = ?", (old,))
             for sql in FORGET_ML:
-                self._conn.execute(sql, (old,))
+                c.execute(sql, (old,))
+        self._with_retry(_tx, write=True)
 
     def kept_files(self):
         return self._all(
@@ -332,16 +370,16 @@ class Library:
 
     def delete_channel(self, channel_id: int) -> None:
         """Remove all database records and references for a channel."""
-        with self._lock, self._conn:
-            self._forget_channel_files(channel_id)
-            self._conn.execute("DELETE FROM study_sources WHERE channel_id = ?", (channel_id,))
-            self._conn.execute("DELETE FROM channel_events WHERE channel_id = ?", (channel_id,))
-            self._conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
+        def _tx(c):
+            self._forget_channel_files(c, channel_id)
+            c.execute("DELETE FROM study_sources WHERE channel_id = ?", (channel_id,))
+            c.execute("DELETE FROM channel_events WHERE channel_id = ?", (channel_id,))
+            c.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
+        self._with_retry(_tx, write=True)
 
     def reset_channel(self, channel_id: int) -> int:
         """Forget every file record of a channel; the channel itself stays. Returns records removed."""
-        with self._lock, self._conn:
-            return self._forget_channel_files(channel_id)
+        return self._with_retry(lambda c: self._forget_channel_files(c, channel_id), write=True)
 
     def forget_deleted(self, channel_id: int) -> int:
         return self._run("DELETE FROM files WHERE channel_id = ? AND status = 'deleted'", (channel_id,))
@@ -356,34 +394,34 @@ class Library:
                LEFT JOIN channels c ON c.id = ids.id
                LEFT JOIN files f ON f.channel_id = ids.id""")
 
-    def _forget_channel_files(self, channel_id: int) -> int:
-        """Run inside `with self._lock, self._conn`."""
+    def _forget_channel_files(self, c: sqlite3.Connection, channel_id: int) -> int:
+        """Run inside `_with_retry(..., write=True)`."""
         prefix = f"{channel_id}/%"
-        paths = [r["path"] for r in self._conn.execute(
+        paths = [r["path"] for r in c.execute(
             "SELECT DISTINCT path FROM files WHERE channel_id = ?", (channel_id,)).fetchall()]
         for p in paths:
-            self._conn.execute("DELETE FROM ratings WHERE path = ?", (p,))
-            self._conn.execute("DELETE FROM media_info WHERE path = ?", (p,))
+            c.execute("DELETE FROM ratings WHERE path = ?", (p,))
+            c.execute("DELETE FROM media_info WHERE path = ?", (p,))
             for sql in FORGET_ML:
-                self._conn.execute(sql, (p,))
+                c.execute(sql, (p,))
         # Clean any leftover path-keyed rows under <channel_id>/ even if files row was missing.
-        self._conn.execute("DELETE FROM ratings WHERE path LIKE ?", (prefix,))
-        self._conn.execute("DELETE FROM media_info WHERE path LIKE ?", (prefix,))
-        self._conn.execute(
+        c.execute("DELETE FROM ratings WHERE path LIKE ?", (prefix,))
+        c.execute("DELETE FROM media_info WHERE path LIKE ?", (prefix,))
+        c.execute(
             "DELETE FROM face_members WHERE face_id IN (SELECT id FROM faces WHERE path LIKE ?)",
             (prefix,),
         )
-        self._conn.execute("DELETE FROM faces WHERE path LIKE ?", (prefix,))
-        self._conn.execute("DELETE FROM look_members WHERE path LIKE ?", (prefix,))
-        self._conn.execute("DELETE FROM ml_results WHERE path LIKE ?", (prefix,))
+        c.execute("DELETE FROM faces WHERE path LIKE ?", (prefix,))
+        c.execute("DELETE FROM look_members WHERE path LIKE ?", (prefix,))
+        c.execute("DELETE FROM ml_results WHERE path LIKE ?", (prefix,))
         # Drop automatic groups that no longer have any members.
-        self._conn.execute(
+        c.execute(
             "DELETE FROM ml_groups WHERE kind = 'look' AND id NOT IN (SELECT DISTINCT group_id FROM look_members)"
         )
-        self._conn.execute(
+        c.execute(
             "DELETE FROM ml_groups WHERE kind = 'face' AND id NOT IN (SELECT DISTINCT group_id FROM face_members)"
         )
-        return self._conn.execute("DELETE FROM files WHERE channel_id = ?", (channel_id,)).rowcount
+        return c.execute("DELETE FROM files WHERE channel_id = ?", (channel_id,)).rowcount
 
     def known_paths(self, paths) -> set:
         known = set()
@@ -422,14 +460,16 @@ class Library:
                 pairs.append((it["path"], it.get("reason")))
             else:
                 pairs.append((it, None))
-        with self._lock, self._conn:
-            self._conn.executemany(
+        self._with_retry(
+            lambda c: c.executemany(
                 """INSERT INTO ratings (path, rating, reason) VALUES (?, 'delete', ?)
                    ON CONFLICT (path) DO UPDATE SET rating = 'delete',
                        reason = COALESCE(excluded.reason, ratings.reason),
                        rated_at = datetime('now')""",
                 pairs,
-            )
+            ),
+            write=True,
+        )
 
     def marked_summary(self) -> dict:
         row = self._one(f"WITH {KEPT} SELECT COUNT(*) AS n, SUM(size) AS size "
@@ -503,8 +543,8 @@ class Library:
     def save_converted_video(self, orig_path: str, new_path: str, new_size: int,
                              new_sha256: str, info: dict, reason_json: str) -> bool:
         """Register the verified converted MP4 and queue the original to To delete (converted)."""
-        with self._lock, self._conn:
-            orig = self._conn.execute(
+        def _tx(c):
+            orig = c.execute(
                 """SELECT media_key, channel_id, message_id, grouped_id, caption, msg_date
                    FROM files WHERE path = ? AND status = 'downloaded'
                    ORDER BY CASE WHEN media_key LIKE 'converted:%' THEN 1 ELSE 0 END LIMIT 1""",
@@ -513,7 +553,7 @@ class Library:
             if not orig:
                 return False
             conv_key = f"converted:{orig['media_key']}"
-            self._conn.execute(
+            c.execute(
                 """INSERT INTO files (media_key, channel_id, message_id, grouped_id, path, kind, mime, size,
                                       sha256, caption, msg_date)
                    VALUES (?, ?, ?, ?, ?, 'videos', 'video/mp4', ?, ?, ?, ?)
@@ -527,7 +567,7 @@ class Library:
                 (conv_key, orig["channel_id"], orig["message_id"], orig["grouped_id"],
                  new_path, new_size, new_sha256, orig["caption"], orig["msg_date"]),
             )
-            self._conn.execute(
+            c.execute(
                 """INSERT OR REPLACE INTO media_info
                        (path, width, height, duration, has_audio, codec, pix_fmt, audio_codec, container, phash, error)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)""",
@@ -535,13 +575,14 @@ class Library:
                  info.get("has_audio"), info.get("codec"), info.get("pix_fmt"),
                  info.get("audio_codec"), info.get("container")),
             )
-            self._conn.execute(
+            c.execute(
                 """INSERT INTO ratings (path, rating, reason) VALUES (?, 'delete', ?)
                    ON CONFLICT (path) DO UPDATE SET rating = 'delete',
                        reason = excluded.reason, rated_at = datetime('now')""",
                 (orig_path, reason_json),
             )
             return True
+        return self._with_retry(_tx, write=True)
 
     def media_info_summary(self) -> dict:
         row = self._one(
@@ -572,21 +613,27 @@ class Library:
                 ORDER BY k.channel_id, k.at DESC"""
         )
 
-    def visual_duplicate_candidates(self) -> list:
-        """Kept images that have phash (media_info) or clip (ml_results), not rated 'delete'."""
+    def visual_duplicate_candidates(self, kinds=None) -> list:
+        """Kept images/videos that have phash (media_info) or clip (ml_results), not rated 'delete'."""
+        wanted = tuple(k for k in (kinds or ("images", "videos")) if k in ("images", "videos"))
+        if not wanted:
+            return []
+        marks = ",".join("?" * len(wanted))
         return self._all(
             f"""WITH {KEPT}
-                SELECT k.path, k.channel_id, k.size, k.at,
+                SELECT k.path, k.kind, k.channel_id, k.size, k.at,
                        COALESCE(m.width, ml.width, k.width) AS width,
                        COALESCE(m.height, ml.height, k.height) AS height,
-                       m.phash, ml.clip
+                       COALESCE(m.duration, k.duration) AS duration,
+                       m.has_audio, m.phash, ml.clip
                 FROM kept k
                 LEFT JOIN media_info m ON m.path = k.path
                 LEFT JOIN ml_results ml ON ml.path = k.path
-                WHERE k.kind = 'images'
+                WHERE k.kind IN ({marks})
                   AND (m.phash IS NOT NULL OR ml.clip IS NOT NULL)
                   AND (k.rating IS NULL OR k.rating != 'delete')
-                ORDER BY k.channel_id, k.at ASC"""
+                ORDER BY k.channel_id, k.at ASC""",
+            wanted,
         )
 
     # ─── study sources + ML results ─────────────────────────────
@@ -645,22 +692,23 @@ class Library:
     def save_ml_result(self, path, model, clip=None, width=None, height=None, faces=(),
                        error=None, category=None, cat_score=None, category_scores=None) -> None:
         """Replace the result for one image. faces: [(x, y, w, h, score, vector bytes)]."""
-        with self._lock, self._conn:
-            if not self._conn.execute(
+        def _tx(c):
+            if not c.execute(
                     "SELECT 1 FROM files WHERE path = ? AND status = 'downloaded'", (path,)).fetchone():
                 return  # deleted while it was being analyzed
             for sql in FORGET_ML:
-                self._conn.execute(sql, (path,))
-            self._conn.execute(
+                c.execute(sql, (path,))
+            c.execute(
                 """INSERT OR REPLACE INTO ml_results
                        (path, model, clip, width, height, face_count,
                         category, cat_score, category_scores, error)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (path, model, clip, width, height, None if error else len(faces),
                  category, cat_score, category_scores, error))
-            self._conn.executemany(
+            c.executemany(
                 "INSERT INTO faces (path, x, y, w, h, score, vector) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(path, *f) for f in faces])
+        self._with_retry(_tx, write=True)
 
     def face_boxes(self, path: str) -> list:
         return self._all("SELECT id, x, y, w, h, score FROM faces WHERE path = ? ORDER BY x", (path,))
@@ -864,8 +912,7 @@ class Library:
         members: [(item, group key, score)]; merges: [(from id, into id)] of existing groups.
         Returns {group key: group id}."""
         table, col = ("look_members", "path") if kind == "look" else ("face_members", "face_id")
-        with self._lock, self._conn:
-            c = self._conn
+        def _tx(c):
             if rebuild:
                 c.execute(f"DELETE FROM {table}")
                 c.execute("DELETE FROM ml_groups WHERE kind = ?", (kind,))
@@ -883,7 +930,8 @@ class Library:
                                          (kind, vsum, size)).lastrowid
             c.executemany(f"INSERT OR REPLACE INTO {table} ({col}, group_id, score) VALUES (?, ?, ?)",
                           [(item, ids[key], score) for item, key, score in members])
-        return ids
+            return ids
+        return self._with_retry(_tx, write=True)
 
     def group_cards(self, kind: str, min_images: int) -> list:
         """Groups with at least `min_images` kept images, biggest first, with a cover."""
@@ -950,21 +998,23 @@ class Library:
 
     def add_extra(self, channel_id: int, title, username, ident: str) -> None:
         self.save_channel(channel_id, title, username)
-        with self._lock, self._conn:
-            self._conn.execute("UPDATE channels SET ident = ? WHERE id = ?", (ident, channel_id))
-            self._conn.execute(
+        def _tx(c):
+            c.execute("UPDATE channels SET ident = ? WHERE id = ?", (ident, channel_id))
+            c.execute(
                 "INSERT INTO channel_events (channel_id, ident, event) VALUES (?, ?, 'added')",
                 (channel_id, ident),
             )
+        self._with_retry(_tx, write=True)
 
     def remove_extra(self, ident: str) -> None:
-        with self._lock, self._conn:
-            for r in self._conn.execute("SELECT id FROM channels WHERE ident = ?", (ident,)).fetchall():
-                self._conn.execute(
+        def _tx(c):
+            for r in c.execute("SELECT id FROM channels WHERE ident = ?", (ident,)).fetchall():
+                c.execute(
                     "INSERT INTO channel_events (channel_id, ident, event) VALUES (?, ?, 'removed')",
                     (r["id"], ident),
                 )
-            self._conn.execute("UPDATE channels SET ident = NULL WHERE ident = ?", (ident,))
+            c.execute("UPDATE channels SET ident = NULL WHERE ident = ?", (ident,))
+        self._with_retry(_tx, write=True)
 
 
 def _kinds_filter(kinds):

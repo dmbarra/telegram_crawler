@@ -39,11 +39,63 @@ def find_duplicates(library, downloads_dir: Path) -> list:
     return out
 
 
-def find_visual_duplicates(candidates: list, max_hamming: int = 4, min_clip_sim: float = 0.96, scope: str = "channel") -> dict:
-    """Detect perceptual and semantic duplicate images using hybrid pHash + CLIP embeddings.
+def _parse_hashes(raw_hash, kind: str) -> list[int]:
+    if not raw_hash or not isinstance(raw_hash, str):
+        return []
+    parts = [raw_hash] if kind == "images" else raw_hash.split(",")
+    hashes = []
+    for p in parts:
+        p = p.strip()
+        if len(p) != 16:
+            continue
+        try:
+            val = int(p, 16)
+        except ValueError:
+            continue
+        # Ignore flat all-0 / all-1 frame hashes in videos to avoid matching blank frames.
+        if kind == "videos" and val in (0, (1 << 64) - 1):
+            continue
+        hashes.append(val)
+    return hashes
 
-    Groups matches using disjoint set union. Inside each cluster, the highest resolution
-    (or largest/oldest) image is chosen as the 'keeper', and remaining copies are marked as duplicates.
+
+def _video_hashes_match(h_i: list[int], h_j: list[int], max_hamming: int) -> bool:
+    if not h_i or not h_j:
+        return False
+    needed = min(2, len(h_i), len(h_j))
+    hits_i = sum(1 for a in h_i if any((a ^ b).bit_count() <= max_hamming for b in h_j))
+    if hits_i < needed:
+        return False
+    hits_j = sum(1 for b in h_j if any((a ^ b).bit_count() <= max_hamming for a in h_i))
+    return hits_j >= needed
+
+
+def _fmt_duration(seconds) -> str:
+    if seconds is None:
+        return ""
+    s = float(seconds)
+    if s < 60:
+        return f"{s:.1f}s"
+    m, rem = divmod(int(round(s)), 60)
+    if m < 60:
+        return f"{m}m{rem:02d}s"
+    h, m = divmod(m, 60)
+    return f"{h}h{m:02d}m{rem:02d}s"
+
+
+def _fmt_res(item: dict, kind: str) -> str:
+    res = f"{item.get('width') or '?'}x{item.get('height') or '?'}"
+    if kind == "videos" and item.get("duration") is not None:
+        return f"{res} · {_fmt_duration(item['duration'])}"
+    return res
+
+
+def find_visual_duplicates(candidates: list, max_hamming: int = 4, min_clip_sim: float = 0.96, scope: str = "channel") -> dict:
+    """Detect perceptual and semantic duplicate images and videos using hybrid pHash + CLIP embeddings.
+
+    Images are compared only against images; videos only against videos (without restricting by
+    duration, so shorter preview clips still match full videos). Among matched copies, keeps the
+    longest video (within ~5% / 2s tolerance) and highest resolution, then audio/size/earliest date.
     Returns: {"count", "size", "duplicates": [...], "clusters_count"}
     """
     try:
@@ -51,26 +103,23 @@ def find_visual_duplicates(candidates: list, max_hamming: int = 4, min_clip_sim:
     except ImportError:
         np = None
 
-    # Group candidates by scope
+    # Group candidates by (scope, kind) so images and videos are never compared against each other.
     grouped = {}
     for c in candidates:
-        key = str(c.get("channel_id") or "all") if scope == "channel" else "global"
-        grouped.setdefault(key, []).append(c)
+        kind = c.get("kind") or "images"
+        scope_key = str(c.get("channel_id") or "all") if scope == "channel" else "global"
+        grouped.setdefault((scope_key, kind), []).append(c)
 
     all_duplicates = []
     total_clusters = 0
 
-    for group_key, items in grouped.items():
+    for (_scope_key, kind), items in grouped.items():
         if len(items) < 2:
             continue
 
-        # Pre-parse pHash and CLIP embeddings
+        # Pre-parse pHash list and CLIP embeddings
         for item in items:
-            raw_hash = item.get("phash")
-            try:
-                item["_hash"] = int(raw_hash, 16) if raw_hash and len(raw_hash) == 16 else None
-            except ValueError:
-                item["_hash"] = None
+            item["_hashes"] = _parse_hashes(item.get("phash"), kind)
 
             raw_clip = item.get("clip")
             if raw_clip and isinstance(raw_clip, (bytes, memoryview)) and np is not None:
@@ -103,19 +152,20 @@ def find_visual_duplicates(candidates: list, max_hamming: int = 4, min_clip_sim:
         # Compare pairs
         for i in range(n):
             item_i = items[i]
-            h_i = item_i["_hash"]
+            h_i = item_i["_hashes"]
             c_i = item_i["_clip"]
             for j in range(i + 1, n):
                 item_j = items[j]
-                h_j = item_j["_hash"]
+                h_j = item_j["_hashes"]
                 c_j = item_j["_clip"]
 
                 is_dup = False
                 # 1. Check pHash difference
-                if h_i is not None and h_j is not None:
-                    dist = (h_i ^ h_j).bit_count()
-                    if dist <= max_hamming:
+                if kind == "images":
+                    if h_i and h_j and (h_i[0] ^ h_j[0]).bit_count() <= max_hamming:
                         is_dup = True
+                elif _video_hashes_match(h_i, h_j, max_hamming):
+                    is_dup = True
 
                 # 2. Check CLIP cosine similarity if not already matched
                 if not is_dup and c_i is not None and c_j is not None:
@@ -136,26 +186,44 @@ def find_visual_duplicates(candidates: list, max_hamming: int = 4, min_clip_sim:
             if len(cluster) < 2:
                 continue
             total_clusters += 1
-            # Sort keeper first: highest resolution (w*h), largest size, earliest date
-            def _rank(x):
-                w = x.get("width") or 0
-                h = x.get("height") or 0
-                sz = x.get("size") or 0
-                dt = str(x.get("at") or "")
-                return (-(w * h), -sz, dt)
+
+            if kind == "videos":
+                max_dur = max((float(x.get("duration") or 0.0) for x in cluster), default=0.0)
+                dur_tol = max(2.0, 0.05 * max_dur)
+
+                def _rank(x):
+                    w = x.get("width") or 0
+                    h = x.get("height") or 0
+                    sz = x.get("size") or 0
+                    dur = float(x.get("duration") or 0.0)
+                    near_longest = (max_dur - dur) <= dur_tol if max_dur > 0 else True
+                    return (
+                        0 if near_longest else 1,
+                        -(w * h),
+                        -(1 if x.get("has_audio") else 0),
+                        -sz,
+                        -dur,
+                        str(x.get("at") or ""),
+                    )
+            else:
+                def _rank(x):
+                    w = x.get("width") or 0
+                    h = x.get("height") or 0
+                    sz = x.get("size") or 0
+                    dt = str(x.get("at") or "")
+                    return (-(w * h), -sz, dt)
 
             cluster.sort(key=_rank)
             keeper = cluster[0]
-            keeper_res = f"{keeper.get('width') or '?'}x{keeper.get('height') or '?'}"
+            keeper_res = _fmt_res(keeper, kind)
 
             for dup in cluster[1:]:
-                dup_res = f"{dup.get('width') or '?'}x{dup.get('height') or '?'}"
                 all_duplicates.append({
                     "path": dup["path"],
                     "size": dup.get("size") or 0,
                     "keeper": keeper["path"],
                     "keeper_res": keeper_res,
-                    "dup_res": dup_res,
+                    "dup_res": _fmt_res(dup, kind),
                     "channel_id": dup.get("channel_id"),
                 })
 

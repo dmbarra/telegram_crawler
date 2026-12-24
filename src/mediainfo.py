@@ -14,6 +14,8 @@ from src.config import DOWNLOADS_DIR
 FFPROBE_BIN = os.getenv("FFPROBE_BIN", "ffprobe")
 FFMPEG_BIN = os.getenv("FFMPEG_BIN", "ffmpeg")
 WORKERS = 4
+VIDEO_DHASH_SHARES = (0.1, 0.3, 0.5, 0.7, 0.9)
+MIN_DHASH_CONTRAST = 12
 
 
 def probe(path) -> dict:
@@ -48,20 +50,49 @@ def probe(path) -> dict:
     }
 
 
-def dhash(path) -> str:
-    """64-bit difference hash as 16 hex chars: close hashes = similar pictures."""
-    raw = subprocess.run(
-        [FFMPEG_BIN, "-v", "error", "-i", str(path), "-frames:v", "1",
-         "-vf", "scale=9:8:flags=area,format=gray", "-f", "rawvideo", "-"],
-        capture_output=True, timeout=30, check=True,
-    ).stdout
+def _dhash_from_raw(raw: bytes, min_contrast: int = 0):
+    """64-bit difference hash from a 9x8 grayscale buffer; None if too flat."""
     if len(raw) != 72:
         raise ValueError("could not read pixels")
+    if min_contrast and (max(raw) - min(raw)) < min_contrast:
+        return None
     bits = 0
     for row in range(8):
         for col in range(8):
             bits = (bits << 1) | (raw[row * 9 + col] > raw[row * 9 + col + 1])
     return f"{bits:016x}"
+
+
+def _grab_dhash(path, seek_sec=None, min_contrast: int = 0):
+    cmd = [FFMPEG_BIN, "-v", "error"]
+    if seek_sec and seek_sec > 0:
+        cmd += ["-ss", f"{seek_sec:.2f}"]
+    cmd += [
+        "-i", str(path), "-frames:v", "1",
+        "-vf", "scale=9:8:flags=area,format=gray", "-f", "rawvideo", "-",
+    ]
+    raw = subprocess.run(cmd, capture_output=True, timeout=30, check=True).stdout
+    return _dhash_from_raw(raw, min_contrast=min_contrast)
+
+
+def dhash(path) -> str:
+    """64-bit difference hash as 16 hex chars: close hashes = similar pictures."""
+    return _grab_dhash(path)
+
+
+def video_dhash(path, duration=None) -> str | None:
+    """Comma-separated 64-bit difference hashes sampled across a video, skipping flat frames."""
+    shares = VIDEO_DHASH_SHARES if (duration and duration > 0.5) else (0.0,)
+    hashes = []
+    for share in shares:
+        try:
+            h = _grab_dhash(path, seek_sec=(duration * share if duration else 0.0),
+                            min_contrast=MIN_DHASH_CONTRAST)
+        except (subprocess.SubprocessError, OSError, ValueError):
+            continue
+        if h and h not in hashes:
+            hashes.append(h)
+    return ",".join(hashes) if hashes else None
 
 
 class Scanner:
@@ -123,6 +154,8 @@ class Scanner:
                 info[k] = probed.get(k)
             if row["kind"] == "images":
                 info["phash"] = dhash(path)
+            elif row["kind"] == "videos":
+                info["phash"] = video_dhash(path, info.get("duration"))
         except (subprocess.SubprocessError, OSError, ValueError) as e:
             info["error"] = str(e)[:300] or type(e).__name__
         self.library.save_media_info(row["path"], **info)

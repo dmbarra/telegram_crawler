@@ -11,6 +11,7 @@ import threading
 import time
 
 from telethon import TelegramClient
+from telethon.sessions import SQLiteSession
 from telethon.tl.functions.channels import LeaveChannelRequest
 from telethon.tl.functions.messages import DeleteChatUserRequest, DeleteHistoryRequest
 from telethon.tl.types import (
@@ -47,6 +48,18 @@ _ALREADY_LEFT_CODES = {
 def _is_gone(e: Exception) -> bool:
     """True when Telegram says the group/channel no longer exists or we are not in it."""
     return getattr(e, "message", None) in _ALREADY_LEFT_CODES or getattr(e, "code", None) == 400
+
+
+class _ResilientSession(SQLiteSession):
+    """Telethon SQLiteSession with higher busy timeout and TRUNCATE journal mode."""
+
+    def _cursor(self):
+        cur = super()._cursor()
+        if not getattr(self, "_pragmas_set", False) and getattr(self, "_conn", None) is not None:
+            self._conn.execute("PRAGMA busy_timeout=30000")
+            self._conn.execute("PRAGMA journal_mode=TRUNCATE")
+            self._pragmas_set = True
+        return cur
 
 
 class TelegramService:
@@ -91,7 +104,7 @@ class TelegramService:
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
             # No event handlers exist; skipping updates avoids idle CPU from busy groups.
-            self._client = TelegramClient(str(SESSION_PATH), API_ID, API_HASH,
+            self._client = TelegramClient(_ResilientSession(str(SESSION_PATH)), API_ID, API_HASH,
                                           receive_updates=False)
             await self._client.connect()
             if not await self._client.is_user_authorized():

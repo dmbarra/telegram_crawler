@@ -183,17 +183,21 @@ def short_videos():
 
 @bp.post("/api/rules/visual-duplicates")
 def visual_duplicates():
-    """Find visual duplicate images (pHash + CLIP); with apply=true, mark copies as To delete."""
+    """Find visual duplicate images and/or videos (pHash + CLIP); with apply=true, mark copies as To delete."""
     body = _json_body()
     scope = body.get("scope", "channel")
     if scope not in ("channel", "all"):
         scope = "channel"
+    kind = body.get("kind", "all")
+    if kind not in ("all", "images", "videos"):
+        kind = "all"
+    kinds = ("images", "videos") if kind == "all" else (kind,)
     max_hamming = int(body.get("max_hamming", 4))
     if not (0 <= max_hamming <= 16):
         max_hamming = 4
 
     lib = _library()
-    candidates = [dict(r) for r in lib.visual_duplicate_candidates()]
+    candidates = [dict(r) for r in lib.visual_duplicate_candidates(kinds)]
     result = find_visual_duplicates(candidates, max_hamming=max_hamming, scope=scope)
     dups = result["duplicates"]
 
@@ -216,6 +220,8 @@ def visual_duplicates():
         applied=body.get("apply") is True,
         marked=lib.marked_summary()["count"],
         candidates=len(candidates),
+        images=sum(1 for c in candidates if c.get("kind") == "images"),
+        videos=sum(1 for c in candidates if c.get("kind") == "videos"),
         clusters=result["clusters_count"],
     )
 

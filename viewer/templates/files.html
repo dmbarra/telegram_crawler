@@ -75,7 +75,12 @@
         <span class="msg" id="short-msg">Only scanned videos are checked.</span>
       </div>
       <div class="row">
-        <label>Similar / duplicate images (Hybrid)
+        <label>Similar / duplicate media (Hybrid)
+          <select id="vdup-kind" class="select-inline">
+            <option value="all">Images &amp; videos</option>
+            <option value="images">Images only</option>
+            <option value="videos">Videos only</option>
+          </select>
           <select id="vdup-scope" class="select-inline">
             <option value="channel">Within same channel</option>
             <option value="all">Across all channels</option>
@@ -83,7 +88,7 @@
         </label>
         <button class="btn" id="vdup-find">Find</button>
         <button class="btn danger" id="vdup-apply" disabled>Mark duplicates as To delete</button>
-        <span class="msg" id="vdup-msg">Keeps highest resolution, marks lower-quality copies.</span>
+        <span class="msg" id="vdup-msg">Keeps highest resolution (and longest video), marks lower-quality/preview copies.</span>
       </div>
       <div class="row">
         <label>Images with play icon (fake play)
@@ -360,6 +365,7 @@ if (scanBtn) {
     else applyBtn.disabled = false;
   });
 
+  const vdupKind = document.getElementById("vdup-kind");
   const vdupScope = document.getElementById("vdup-scope");
   const vdupFind = document.getElementById("vdup-find");
   const vdupApply = document.getElementById("vdup-apply");
@@ -367,16 +373,16 @@ if (scanBtn) {
   const vdupRule = async (apply) => {
     vdupFind.disabled = vdupApply.disabled = true;
     try {
-      const d = await post("/api/rules/visual-duplicates", { scope: vdupScope.value, apply });
+      const d = await post("/api/rules/visual-duplicates", { kind: vdupKind.value, scope: vdupScope.value, apply });
       if (apply) {
-        setMsg(vdupMsg, `Marked ${d.count} duplicate image(s) as To delete. ${d.marked} file(s) are now on the To delete page.`, "ok");
+        setMsg(vdupMsg, `Marked ${d.count} duplicate file(s) as To delete. ${d.marked} file(s) are now on the To delete page.`, "ok");
         updateMarked(d.marked);
       } else {
         if (d.count) {
-          setMsg(vdupMsg, `Found ${d.count} duplicate copy(ies) in ${d.clusters} group(s), saving ${d.size}. Highest resolution is kept.`, "warn");
+          setMsg(vdupMsg, `Found ${d.count} duplicate copy(ies) in ${d.clusters} group(s), saving ${d.size}. Longest / highest resolution is kept.`, "warn");
           vdupApply.disabled = false;
         } else {
-          setMsg(vdupMsg, `No duplicate images found among ${d.candidates} scanned image(s).`, "ok");
+          setMsg(vdupMsg, `No duplicates found among ${d.candidates} checked file(s) (${d.images} images, ${d.videos} videos).`, "ok");
         }
       }
     } catch (err) {
@@ -385,9 +391,10 @@ if (scanBtn) {
     vdupFind.disabled = false;
   };
   vdupFind.addEventListener("click", () => vdupRule(false));
+  vdupKind.addEventListener("change", () => { vdupApply.disabled = true; });
   vdupScope.addEventListener("change", () => { vdupApply.disabled = true; });
   vdupApply.addEventListener("click", () => {
-    if (confirm("Mark the lower-resolution duplicate copies as To delete?\n\nNothing is deleted yet. You can review and approve them on the To delete page.")) vdupRule(true);
+    if (confirm("Mark the lower-quality / preview duplicate copies as To delete?\n\nNothing is deleted yet. You can review and approve them on the To delete page.")) vdupRule(true);
     else vdupApply.disabled = false;
   });
 
